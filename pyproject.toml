@@ -12,7 +12,8 @@ dependencies = [
     "flask>=3.0.0",
     "ncu-salsa-rt4 @ git+https://github.com/dachshund-ncu/ncu-salsa-rt4.git",
     "pandas",
-    "openpyxl"
+    "openpyxl",
+    "plotly"
 ]
 
 [project.optional-dependencies]
