@@ -3,6 +3,7 @@
 This is very basic and simplistic spectrum viewer for Nicolaus Copernicus university 32-meter radio telescope. It utilizes browser window to display data, loaded from .fits file.
 
 ## Requirements
+- gfortran - FITSIO requires it for building
 - linux operating system (does not work under windows due to FITSIO build requirements)
 - web browser
 - python 3.11 or newer
