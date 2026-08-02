@@ -3,7 +3,7 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [project]
-name = "my-flask-app"
+name = "rt4-simple-fits-viewer"
 version = "0.1.0"
 description = "Flask application using ncu-salsa-rt4"
 readme = "README.md"
@@ -11,6 +11,8 @@ requires-python = ">=3.11"
 dependencies = [
     "flask>=3.0.0",
     "ncu-salsa-rt4 @ git+https://github.com/dachshund-ncu/ncu-salsa-rt4.git",
+    "pandas",
+    "openpyxl"
 ]
 
 [project.optional-dependencies]
@@ -24,8 +26,5 @@ allow-direct-references = true
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/rt4_simple_fits_viewer"]
-
-[tool.hatch.build.targets.wheel.sources]
-"src/rt4-simple-fits-viewer" = "rt4_simple_fits_viewer"
 
 [tool.uv]

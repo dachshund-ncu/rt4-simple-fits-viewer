@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block title %} {% endblock %}
+
+{% block content %}
+
+<div class="main-section">
+<div class="header-data-section">
+        <h3>Header Data</h3>
+        <div class="fits-header-container">
+            {% if header_content %}
+                {{ header_content | safe }}
+            {% else %}
+                <p>No data loaded</p>
+            {% endif %}
+        </div>
+    </div>
+</div>
+{% endblock %}
