@@ -47,7 +47,7 @@ def main():
     if not args.no_browser:
         Timer(1.0, lambda: webbrowser.open(url)).start()
 
-    print(f"Starting RT4 FITS viewer uner adress: {url} ...")
+    print(f"Starting RT4 FITS viewer under address: {url} ...")
     serve(app, host=args.host, port=args.port)
 
 if __name__ == "__main__":
