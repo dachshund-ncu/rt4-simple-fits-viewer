@@ -60,9 +60,9 @@ def _generate_spectrum_plot(spec: FitsSpectrum):
         showspikes=True,
         spikemode="across",
         spikesnap="cursor",
-        spikecolor="#121212",  # Subtelny, półprzezroczysty szary/biały
-        spikethickness=0,  # Sztywno 1px
-        spikedash="solid",  # "solid" lub "dash" (unikaj "dot" przy niskich rozdzielczościach)
+        spikecolor="rgba(255,255,255,0.35)",  # Subtelny, półprzezroczysty szary/biały
+        spikethickness=2,
+        spikedash="dash",
     )
 
     fig.update_yaxes(
@@ -81,17 +81,21 @@ def index():
 @bp.route("/load_fits_file", methods=["GET", "POST"])
 def load_fits_file():
     fits_file = request.files["fits_spectral_file"]
+    filename = fits_file.filename  # Pobranie nazwy załadowanego pliku
+
     spec = FitsSpectrum(fits_file)
     dictionary = spec.get_header_data()
-    df = pd.DataFrame(list(dictionary.items()), columns=["parameter", "value"] )
+    df = pd.DataFrame(list(dictionary.items()), columns=["parameter", "value"])
     table_html = df.to_html(
         classes="table table-hover table-striped table-sm mb-0 align-middle",
         index=False,
-        escape=False
+        escape=False,
     )
     return render_template(
         "index.html",
         header_content=table_html,
-        spectrum_plot_i=_generate_spectrum_plot(spec))
+        spectrum_plot_i=_generate_spectrum_plot(spec),
+        loaded_filename=filename,  # Przekazanie nazwy pliku
+    )
 
 

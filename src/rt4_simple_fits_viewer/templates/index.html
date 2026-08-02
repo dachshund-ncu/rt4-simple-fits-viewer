@@ -2,15 +2,13 @@
 
 {% block content %}
 
-<!-- STYL W JEGO PRAWIDŁOWYM MIEJSCU (WEWNĄTRZ BLOKU) -->
+<!--Delete white border on hover-->
 <style>
-    /* Usunięcie obramowania/kontrastowej linii pod spikeline w Plotly */
-    #spectrum-chart .spikelayer path:first-child,
-    #spectrum-chart .spikelayer g path:first-child,
-    #spectrum-chart .spikelayer path[style*="stroke-width"] {
+    #spectrum-chart .spikelayer line:first-child,
+    #spectrum-chart line.spikeline:first-child {
         display: none !important;
         stroke: transparent !important;
-        stroke-width: 0 !important;
+        stroke-width: 0px !important;
     }
 </style>
 
@@ -31,9 +29,14 @@
                     </div>
                     <button type="submit" class="btn btn-primary btn-sm w-100">Load File</button>
                 </form>
+
+                {% if loaded_filename %}
+                    <div class="mt-2 p-1 bg-dark-subtle border border-secondary-subtle rounded text-truncate small">
+                        <span class="text-success fw-bold">✓</span> <code class="text-light">{{ loaded_filename }}</code>
+                    </div>
+                {% endif %}
             </div>
         </div>
-
         <!-- Tabela Header -->
         <div class="card shadow-sm border-0 flex-grow-1 d-flex flex-column">
             <div class="card-header bg-dark text-white py-2">
@@ -76,7 +79,9 @@
 {% if spectrum_plot_i %}
 <script>
     const plotData = {{ spectrum_plot_i | safe }};
-    Plotly.newPlot('spectrum-chart', plotData.data, plotData.layout, {
+    const chartDiv = document.getElementById('spectrum-chart');
+
+    Plotly.newPlot(chartDiv, plotData.data, plotData.layout, {
         responsive: true,
         displayModeBar: false,
         displaylogo: false
