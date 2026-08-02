@@ -9,6 +9,7 @@ dependencies = [
     "pandas>=2.0.0",
     "plotly>=5.0.0",
     "ncu-salsa-rt4 @ git+https://github.com/dachshund-ncu/ncu-salsa-rt4",
+    "waitress"
 ]
 
 [project.scripts]

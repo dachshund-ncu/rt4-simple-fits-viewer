@@ -3,7 +3,7 @@ import os
 import webbrowser
 from threading import Timer
 from rt4_simple_fits_viewer import create_app
-
+from waitress import serve
 
 def main():
     parser = argparse.ArgumentParser(
@@ -48,7 +48,7 @@ def main():
         Timer(1.0, lambda: webbrowser.open(url)).start()
 
     print(f"Starting RT4 FITS viewer uner adress: {url} ...")
-    app.run(host=args.host, port=args.port, debug=False)
+    serve(app, host=args.host, port=args.port)
 
 if __name__ == "__main__":
     main()
