@@ -3,25 +3,24 @@
 
 {% block content %}
 
-<h3>Load fits file</h3>
-<div class="main-section">
-    <!-- Formularz ładowania pliku -->
-    <div class="upload-section">
+<article>
+    <header>
         <h3>Load FITS Spectrum</h3>
-        <form action="{{ url_for('main.load_fits_file') }}" method="POST" enctype="multipart/form-data" class="fits-upload-form">
-            <div class="file-input-wrapper">
-                <input
-                    type="file"
-                    id="fits_spectral_file"
-                    name="fits_spectral_file"
-                    accept=".fits,.FITS,.fit,.FIT"
-                    required
-                />
-            </div>
-            <button type="submit" class="btn-submit">Load File</button>
-        </form>
-    </div>
-</div>
+    </header>
+
+    <form action="{{ url_for('main.load_fits_file') }}" method="POST" enctype="multipart/form-data">
+        <fieldset role="group">
+            <input
+                type="file"
+                id="fits_spectral_file"
+                name="fits_spectral_file"
+                accept=".fits,.FITS,.fit,.FIT"
+                required
+            />
+            <input type="submit" value="Load File" />
+        </fieldset>
+    </form>
+</article>
 
 
 {% endblock %}
