@@ -1,10 +1,11 @@
-from flask import Blueprint, render_template, request
+from flask import Blueprint, render_template, request, current_app
 from ncu_salsa_rt4 import FitsSpectrum
 import pandas as pd
 import plotly.graph_objects as go
 import plotly
 from plotly.subplots import make_subplots
 import json
+import os
 
 bp = Blueprint(
     "main",
@@ -17,10 +18,10 @@ bp = Blueprint(
 def _generate_spectrum_plot(spec: FitsSpectrum):
     fig = make_subplots(rows=1, cols=1, shared_xaxes=True, shared_yaxes=False)
     traces = [
-        (spec.i_tab, "I", "#22c55e"),  # Zwykła zieleń
-        (spec.v_tab, "V", "#c084fc"),  # Fiolet
-        (spec.lhc_tab, "LHC", "#ef4444"),  # Czerwień
-        (spec.rhc_tab, "RHC", "#3b82f6"),  # Niebieski
+        (spec.i_tab, "I", "#22c55e"),
+        (spec.v_tab, "V", "#c084fc"),
+        (spec.lhc_tab, "LHC", "#ef4444"),
+        (spec.rhc_tab, "RHC", "#3b82f6"),
     ]
 
     for data_tab, name, color in traces:
@@ -31,14 +32,12 @@ def _generate_spectrum_plot(spec: FitsSpectrum):
                 mode="lines",
                 name=name,
                 line=dict(color=color, width=1.5),
-                # Tag <extra></extra> kasuje dodatkowy, brzydki blok z nazwą serii z boku:
                 hovertemplate=f"<b>{name}</b>: %{{y:.2f}}<extra></extra>",
             )
         )
 
     fig.update_layout(
         template="plotly_dark",
-        # KLUCZ 1: "closest" wyłącza domyślną, litych gabarytów białą linię 'hoverline'
         hovermode="x",
         hoverlabel=dict(
             bgcolor="rgba(24, 24, 27, 0.9)",
@@ -52,7 +51,6 @@ def _generate_spectrum_plot(spec: FitsSpectrum):
         plot_bgcolor="rgba(0,0,0,0)",
     )
 
-    # KLUCZ 2: Konfiguracja jednorodnej, cienkiej linii spikeline 1px
     fig.update_xaxes(
         title_text="Velocity [km/s]",
         showgrid=True,
@@ -60,7 +58,7 @@ def _generate_spectrum_plot(spec: FitsSpectrum):
         showspikes=True,
         spikemode="across",
         spikesnap="cursor",
-        spikecolor="rgba(255,255,255,0.35)",  # Subtelny, półprzezroczysty szary/biały
+        spikecolor="rgba(255,255,255,0.35)",
         spikethickness=2,
         spikedash="dash",
     )
@@ -74,16 +72,8 @@ def _generate_spectrum_plot(spec: FitsSpectrum):
 
     return json.dumps(fig, cls=plotly.utils.PlotlyJSONEncoder)
 
-@bp.route("/")
-def index():
-    return render_template("index.html")
-
-@bp.route("/load_fits_file", methods=["GET", "POST"])
-def load_fits_file():
-    fits_file = request.files["fits_spectral_file"]
-    filename = fits_file.filename  # Pobranie nazwy załadowanego pliku
-
-    spec = FitsSpectrum(fits_file)
+def _render_spectrum_response(fits_source, filename_display: str):
+    spec = FitsSpectrum(fits_source)
     dictionary = spec.get_header_data()
     df = pd.DataFrame(list(dictionary.items()), columns=["parameter", "value"])
     table_html = df.to_html(
@@ -95,7 +85,21 @@ def load_fits_file():
         "index.html",
         header_content=table_html,
         spectrum_plot_i=_generate_spectrum_plot(spec),
-        loaded_filename=filename,  # Przekazanie nazwy pliku
+        loaded_filename=filename_display,
     )
+
+
+@bp.route("/")
+def index():
+    initial_fits = current_app.config.get("INITIAL_FITS")
+    if initial_fits is not None and os.path.exists(initial_fits):
+        return _render_spectrum_response(initial_fits, os.path.basename(initial_fits))
+    return render_template("index.html")
+
+
+@bp.route("/load_fits_file", methods=["POST"])
+def load_fits_file():
+    fits_file = request.files["fits_spectral_file"]
+    return _render_spectrum_response(fits_file, fits_file.filename)
 
 
