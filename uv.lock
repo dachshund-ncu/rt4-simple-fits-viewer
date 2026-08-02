@@ -628,7 +628,7 @@ wheels = [
 [[package]]
 name = "ncu-salsa-rt4"
 version = "0.1.3"
-source = { git = "https://github.com/dachshund-ncu/ncu-salsa-rt4#36bdf6b87b5353beaeec5d9a53f736929cc70cba" }
+source = { git = "https://github.com/dachshund-ncu/ncu-salsa-rt4#187d4d1294199557890f6a4cc5009a5d3e2c4099" }
 dependencies = [
     { name = "astropy" },
     { name = "barycorrpy" },
