@@ -16,59 +16,63 @@ bp = Blueprint(
 
 def _generate_spectrum_plot(spec: FitsSpectrum):
     fig = make_subplots(rows=1, cols=1, shared_xaxes=True, shared_yaxes=False)
-    fig.add_trace(
-        go.Scatter(
-            x=spec.velocity_table,
-            y=spec.i_tab,
-            mode="lines",
-            name="I",
-            line=dict(color="green", width=1.5),
-        ),
-        row=1, col=1,
-    )
-    fig.add_trace(
-        go.Scatter(
-            x=spec.velocity_table,
-            y=spec.v_tab,
-            mode="lines",
-            name="V",
-            line=dict(color="violet", width=1.5),
-        ),
-        row=1, col=1
-    )
-    fig.add_trace(
-        go.Scatter(
-            x=spec.velocity_table,
-            y=spec.lhc_tab,
-            mode="lines",
-            name="LHC",
-            line=dict(color="red", width=1.5),
-        ),
-        row=1, col=1
-    )
-    fig.add_trace(
-        go.Scatter(
-            x=spec.velocity_table,
-            y=spec.rhc_tab,
-            mode="lines",
-            name="RHC",
-            line=dict(color="blue", width=1.5),
-        ),
-        row=1, col=1
-    )
+    traces = [
+        (spec.i_tab, "I", "#22c55e"),  # Zwykła zieleń
+        (spec.v_tab, "V", "#c084fc"),  # Fiolet
+        (spec.lhc_tab, "LHC", "#ef4444"),  # Czerwień
+        (spec.rhc_tab, "RHC", "#3b82f6"),  # Niebieski
+    ]
+
+    for data_tab, name, color in traces:
+        fig.add_trace(
+            go.Scatter(
+                x=spec.velocity_table,
+                y=data_tab,
+                mode="lines",
+                name=name,
+                line=dict(color=color, width=1.5),
+                # Tag <extra></extra> kasuje dodatkowy, brzydki blok z nazwą serii z boku:
+                hovertemplate=f"<b>{name}</b>: %{{y:.2f}}<extra></extra>",
+            )
+        )
 
     fig.update_layout(
         template="plotly_dark",
-        title="Spectral Line (Stokes I)",
-        xaxis_title="Velocity [km/s]",
-        yaxis_title="Amplitude",
-        margin=dict(l=50, r=20, t=40, b=40),
+        # KLUCZ 1: "closest" wyłącza domyślną, litych gabarytów białą linię 'hoverline'
+        hovermode="x",
+        hoverlabel=dict(
+            bgcolor="rgba(24, 24, 27, 0.9)",
+            font_color="#ffffff",
+            font_family="monospace",
+            bordercolor="rgba(255, 255, 255, 0.1)",
+        ),
+        autosize=True,
+        margin=dict(l=60, r=25, t=30, b=40),
         paper_bgcolor="rgba(0,0,0,0)",
         plot_bgcolor="rgba(0,0,0,0)",
     )
 
-    plot_json = json.dumps(fig, cls=plotly.utils.PlotlyJSONEncoder)
-    return plot_json
+    # KLUCZ 2: Konfiguracja jednorodnej, cienkiej linii spikeline 1px
+    fig.update_xaxes(
+        title_text="Velocity [km/s]",
+        showgrid=True,
+        gridcolor="rgba(255,255,255,0.08)",
+        showspikes=True,
+        spikemode="across",
+        spikesnap="cursor",
+        spikecolor="#121212",  # Subtelny, półprzezroczysty szary/biały
+        spikethickness=0,  # Sztywno 1px
+        spikedash="solid",  # "solid" lub "dash" (unikaj "dot" przy niskich rozdzielczościach)
+    )
+
+    fig.update_yaxes(
+        title_text="Amplitude",
+        showgrid=True,
+        gridcolor="rgba(255,255,255,0.08)",
+        showspikes=False,
+    )
+
+    return json.dumps(fig, cls=plotly.utils.PlotlyJSONEncoder)
 
 @bp.route("/")
 def index():
