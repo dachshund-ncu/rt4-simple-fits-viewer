@@ -1,18 +1,29 @@
-from flask import Blueprint, render_template, request, current_app
-from ncu_salsa_rt4 import FitsSpectrum
-import pandas as pd
-import plotly.graph_objects as go
-import plotly
-from plotly.subplots import make_subplots
 import json
 import os
+import pandas as pd
+import plotly
+import plotly.graph_objects as go
+from plotly.subplots import make_subplots
+from flask import (
+    Blueprint,
+    render_template,
+    request,
+    current_app,
+    flash,
+    redirect,
+    url_for,
+    jsonify,
+)
+from werkzeug.datastructures import FileStorage
+from ncu_salsa_rt4 import FitsSpectrum
 
 bp = Blueprint(
     "main",
     __name__,
     template_folder="templates",
     static_folder="static",
-    static_url_path="/static")
+    static_url_path="/static",
+)
 
 
 def _generate_spectrum_plot(spec: FitsSpectrum):
@@ -72,34 +83,88 @@ def _generate_spectrum_plot(spec: FitsSpectrum):
 
     return json.dumps(fig, cls=plotly.utils.PlotlyJSONEncoder)
 
-def _render_spectrum_response(fits_source, filename_display: str):
-    spec = FitsSpectrum(fits_source)
-    dictionary = spec.get_header_data()
-    df = pd.DataFrame(list(dictionary.items()), columns=["parameter", "value"])
-    table_html = df.to_html(
-        classes="table table-hover table-striped table-sm mb-0 align-middle",
-        index=False,
-        escape=False,
-    )
+
+def _parse_and_cache_spectra(sources: list[str] | list[FileStorage]):
+    """Parses spectrum into RAM"""
+    cached_spectra = []
+    for src in sources:
+        spec = FitsSpectrum(src)
+        filename = src.filename if isinstance(src, FileStorage) else os.path.basename(src)
+
+        dictionary = spec.get_header_data()
+        df = pd.DataFrame(list(dictionary.items()), columns=["parameter", "value"])
+        table_html = df.to_html(
+            classes="table table-hover table-striped table-sm mb-0 align-middle",
+            index=False,
+            escape=False,
+        )
+        plot_json = json.loads(_generate_spectrum_plot(spec))
+
+        cached_spectra.append({
+            "filename": filename or "spectrum.fits",
+            "header_html": table_html,
+            "plot_data": plot_json,
+        })
+
+    current_app.config["LOADED_SPECTRA"] = cached_spectra
+    return cached_spectra
+
+
+def _render_page_response(spectra_cache: list[dict]):
+    files_info = [
+        {"index": idx, "name": item["filename"]}
+        for idx, item in enumerate(spectra_cache)
+    ]
+
+    first_item = spectra_cache[0]
+
     return render_template(
         "index.html",
-        header_content=table_html,
-        spectrum_plot_i=_generate_spectrum_plot(spec),
-        loaded_filename=filename_display,
+        header_content=first_item["header_html"],
+        spectrum_plot_i=json.dumps(first_item["plot_data"]),
+        loaded_files=files_info,
+        active_index=0,
     )
 
 
 @bp.route("/")
 def index():
+    loaded_spectra = current_app.config.get("LOADED_SPECTRA")
+    if loaded_spectra and len(loaded_spectra) > 0:
+        return _render_page_response(loaded_spectra)
+
     initial_fits = current_app.config.get("INITIAL_FITS")
-    if initial_fits is not None and os.path.exists(initial_fits):
-        return _render_spectrum_response(initial_fits, os.path.basename(initial_fits))
+    if initial_fits and len(initial_fits) > 0:
+        cached = _parse_and_cache_spectra(initial_fits)
+        return _render_page_response(cached)
+
     return render_template("index.html")
 
 
 @bp.route("/load_fits_file", methods=["POST"])
 def load_fits_file():
-    fits_file = request.files["fits_spectral_file"]
-    return _render_spectrum_response(fits_file, fits_file.filename)
+    uploaded_files = request.files.getlist("fits_spectral_file")
+
+    if not uploaded_files or uploaded_files[0].filename == "":
+        flash("No file selected", "warning")
+        return redirect(url_for("main.index"))
+
+    valid_files = [f for f in uploaded_files if f.filename != ""]
+    cached = _parse_and_cache_spectra(valid_files)
+    return _render_page_response(cached)
 
 
+@bp.route("/api/spectrum/<int:index>", methods=["GET"])
+def get_spectrum_api(index: int):
+    spectra = current_app.config.get("LOADED_SPECTRA", [])
+
+    if index < 0 or index >= len(spectra):
+        return jsonify({"error": "Index out of range"}), 404
+
+    target = spectra[index]
+    return jsonify({
+        "index": index,
+        "filename": target["filename"],
+        "header_html": target["header_html"],
+        "plot_data": target["plot_data"],
+    })

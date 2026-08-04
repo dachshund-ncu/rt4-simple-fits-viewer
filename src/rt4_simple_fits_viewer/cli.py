@@ -4,51 +4,61 @@ import webbrowser
 from threading import Timer
 from rt4_simple_fits_viewer import create_app
 from waitress import serve
+import glob
+
+def resolve_fits_paths(patterns: list[str]) -> list[str]:
+    """Rozwija wzorce glob i ścieżki do posortowanej listy istniejących plików."""
+    resolved = []
+    for pattern in patterns:
+        matched = glob.glob(pattern, recursive=True)
+        if matched:
+            resolved.extend(matched)
+        elif os.path.isfile(pattern):
+            resolved.append(pattern)
+
+    seen = set()
+    unique_files = []
+    for p in resolved:
+        abs_p = os.path.abspath(p)
+        if abs_p not in seen and os.path.isfile(abs_p):
+            seen.add(abs_p)
+            unique_files.append(abs_p)
+
+    return sorted(unique_files)
 
 def main():
     parser = argparse.ArgumentParser(
-        description="RT4 Simple FITS Viewer - NCU RT4 radio telescope fits file browser."
+        description="RT4 Simple FITS Viewer - NCU RT4 radio telescope spectra browser"
     )
     parser.add_argument(
-        "fits_file",
-        nargs="?",
-        default=None,
-        help="Optional fits file path",
+        "fits_files",
+        nargs="*",
+        default=[],
+        help=".fits files (eg. *.fits, data/*.fits)",
     )
-    parser.add_argument(
-        "--host",
-        default="127.0.0.1",
-        help="Host server adress",
-    )
-    parser.add_argument(
-        "--port",
-        type=int,
-        default=8080,
-        help="Server port",
-    )
-    parser.add_argument(
-        "--no-browser",
-        action="store_true",
-        help="Do not open browser at the start",
-    )
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=5000)
+    parser.add_argument("--no-browser", action="store_true")
 
     args = parser.parse_args()
 
-    fits_path = None
-    if args.fits_file:
-        fits_path = os.path.abspath(args.fits_file)
-        if not os.path.isfile(fits_path):
-            print(f"Error: File '{args.fits_file}' does not exist!")
-            return
+    fits_paths = resolve_fits_paths(args.fits_files) if args.fits_files else []
 
-    app = create_app(initial_fits=fits_path)
+    if args.fits_files and not fits_paths:
+        print(" Warning: did not find any FITS files")
+
+    app = create_app(initial_fits=fits_paths)
     url = f"http://{args.host}:{args.port}"
 
     if not args.no_browser:
         Timer(1.0, lambda: webbrowser.open(url)).start()
 
-    print(f"Starting RT4 FITS viewer under address: {url} ...")
-    serve(app, host=args.host, port=args.port)
+    print(f"Launching RT4 FITS Viewer under {url} ...")
+    if fits_paths:
+        print(f"Loaded {len(fits_paths)} fits files")
+
+    serve(app=app, host=args.host, port=args.port)
+
 
 if __name__ == "__main__":
     main()
