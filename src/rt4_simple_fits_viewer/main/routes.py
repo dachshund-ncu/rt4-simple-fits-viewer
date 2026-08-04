@@ -15,7 +15,7 @@ from flask import (
     jsonify,
 )
 from werkzeug.datastructures import FileStorage
-from ncu_salsa_rt4 import FitsSpectrum
+from ncu_salsa_rt4 import FitsSpectrum, FitsCube
 
 bp = Blueprint(
     "main",
@@ -82,14 +82,17 @@ def _generate_spectrum_plot(spec: FitsSpectrum):
     )
 
     return json.dumps(fig, cls=plotly.utils.PlotlyJSONEncoder)
+def _parse_and_cache_spectra(sources: list[str | FileStorage] | str):
+    """Parses spectra into RAM using FitsCube (handles flagging & MJD sorting)."""
+    if isinstance(sources, str) and os.path.isdir(sources):
+        cube = FitsCube(cat_with_source=sources)
+    else:
+        files_list = sources if isinstance(sources, list) else [sources]
+        cube = FitsCube(fits_files=files_list)
 
-
-def _parse_and_cache_spectra(sources: list[str] | list[FileStorage]):
-    """Parses spectrum into RAM"""
     cached_spectra = []
-    for src in sources:
-        spec = FitsSpectrum(src)
-        filename = src.filename if isinstance(src, FileStorage) else os.path.basename(src)
+    for spec in cube.spectra:
+        filename = getattr(spec, "fits_original_fname", "spectrum.fits")
 
         dictionary = spec.get_header_data()
         df = pd.DataFrame(list(dictionary.items()), columns=["parameter", "value"])
@@ -101,7 +104,7 @@ def _parse_and_cache_spectra(sources: list[str] | list[FileStorage]):
         plot_json = json.loads(_generate_spectrum_plot(spec))
 
         cached_spectra.append({
-            "filename": filename or "spectrum.fits",
+            "filename": filename,
             "header_html": table_html,
             "plot_data": plot_json,
         })
@@ -111,6 +114,10 @@ def _parse_and_cache_spectra(sources: list[str] | list[FileStorage]):
 
 
 def _render_page_response(spectra_cache: list[dict]):
+    if not spectra_cache:
+        flash("No valid (unflagged) FITS files found.", "warning")
+        return render_template("index.html")
+
     files_info = [
         {"index": idx, "name": item["filename"]}
         for idx, item in enumerate(spectra_cache)
