@@ -207,3 +207,61 @@ def get_spectrum_api(index: int):
       "header_html": payload["header_html"],
       "plot_data": payload["plot_data"],
   })
+
+
+@bp.route('/api/dynamic_spectrum', methods=['GET'])
+def dynamic_spectrum():
+    """Generuje dane widma dynamicznego (MJD na osi X, prędkość radialna na osi Y)."""
+
+    cube = current_app.config.get('FITS_CUBE')
+    if not cube or not hasattr(cube, 'spectra') or len(cube.spectra) == 0:
+        return jsonify({'error': 'Brak załadowanego obiektu FitsCube w pamięci'}), 400
+
+    try:
+        # 1. Pobranie danych z metody Cube (kształt: n_channels x n_spectra)
+        z_matrix = cube.get2_ddata_array(pol="I")
+
+        # 2. Pobranie osi X (MJD) i Y (Prędkość radialna)
+        x_axis = cube.get_mjd_array().tolist()
+        y_axis = cube.get_vel_array().tolist()
+
+    except (BufferError, AttributeError, ValueError) as e:
+        return jsonify({'error': f'Błąd podczas ekstrakcji danych z Cube: {str(e)}'}), 400
+
+    if z_matrix.size == 0:
+        return jsonify({'error': 'Pusta macierz danych w FitsCube'}), 400
+
+    # 3. Budowa obiektu Plotly Heatmap
+    fig = go.Figure(data=go.Heatmap(
+        z=z_matrix,
+        x=x_axis,
+        y=y_axis,
+        colorscale='jet',
+        hoverongaps=False,
+        colorbar=dict(
+            title=dict(text='K / Jy', side='top'),
+            thickness=15
+        )
+    ))
+
+    fig.update_layout(
+        template='plotly_dark',
+        paper_bgcolor='rgba(0,0,0,0)',
+        plot_bgcolor='rgba(0,0,0,0)',
+        margin=dict(l=60, r=20, t=30, b=50),
+        xaxis=dict(
+            title='Time (MJD)',
+            showgrid=True,
+            gridcolor='#333333',
+            tickformat='.4f'  # Precyzja wyświetlania MJD
+        ),
+        yaxis=dict(
+            title='Radial Velocity (km/s)',
+            showgrid=True,
+            gridcolor='#333333'
+        )
+    )
+
+    return jsonify({
+        'plot_data': json.loads(fig.to_json())
+    })

@@ -16,16 +16,53 @@
     .spectrum-item-btn:hover {
         background-color: rgba(255, 255, 255, 0.1) !important;
     }
+
+    .border-dashed {
+        border-style: dashed !important;
+    }
+    /* Rozciągnięcie głównego kontenera aplikacji na szerokość */
+    .container-fluid {
+        max-width: 95vw !important;
+        width: 95% !important;
+        margin-left: auto;
+        margin-right: auto;
+        padding-left: 0.5rem !important;
+        padding-right: 0.5rem !important;
+    }
+
+    /* Nadpisanie ograniczeń ewentualnego kontenera rodzica z base.html */
+    main, .content-wrapper, .container {
+        max-width: 100% !important;
+        width: 100% !important;
+    }
+
+    #spectrum-chart .spikelayer line:first-child,
+    #spectrum-chart line.spikeline:first-child {
+        display: none !important;
+        stroke: transparent !important;
+        stroke-width: 0px !important;
+    }
+
+    .spectrum-item-btn {
+        transition: background-color 0.15s ease-in-out, color 0.15s ease-in-out;
+    }
+    .spectrum-item-btn:hover {
+        background-color: rgba(255, 255, 255, 0.1) !important;
+    }
+
+    .border-dashed {
+        border-style: dashed !important;
+    }
 </style>
 
 <script src="https://cdn.plot.ly/plotly-2.32.0.min.js"></script>
 
-<div class="container-fluid p-0">
+<div class="container-fluid p-2">
 
-    <!-- Górny wiersz: Pliki po lewej, Nagłówek FITS po prawej -->
+    <!-- SEKCJA GÓRNA: Ładowanie plików + Tabela Nagłówka (po staremu) -->
     <div class="row g-3 mb-3 align-items-stretch">
 
-        <!-- Lewo: Formularz ładowania + Lista plików -->
+        <!-- Panel ładowania i lista plików -->
         <div class="col-md-5 d-flex flex-column">
             <div class="card shadow-sm border-0 h-100">
                 <div class="card-header bg-dark text-white py-2">
@@ -44,7 +81,7 @@
                             <div class="p-2 border-bottom border-secondary-subtle small fw-bold text-success bg-dark">
                                 ✓ Loaded {{ loaded_files|length }} files
                             </div>
-                            <div class="list-group list-group-flush overflow-auto w-100 flex-grow-1" id="file-selector-list" style="max-height: 240px;">
+                            <div class="list-group list-group-flush overflow-auto w-100 flex-grow-1" id="file-selector-list" style="max-height: 180px;">
                                 {% for f in loaded_files %}
                                     <button type="button"
                                         class="list-group-item list-group-item-action w-100 text-start py-2 px-3 border-bottom border-secondary-subtle small text-light spectrum-item-btn {% if f.index == active_index %}active fw-bold text-white bg-primary{% endif %}"
@@ -61,13 +98,13 @@
             </div>
         </div>
 
-        <!-- Prawo: Tabela z nagłówkiem FITS -->
+        <!-- Tabela z nagłówkiem FITS -->
         <div class="col-md-7 d-flex flex-column">
             <div class="card shadow-sm border-0 h-100">
                 <div class="card-header bg-dark text-white py-2">
                     <h6 class="card-title mb-0">Header Data</h6>
                 </div>
-                <div class="card-body p-0 position-relative flex-grow-1" style="min-height: 400px;">
+                <div class="card-body p-0 position-relative flex-grow-1" style="min-height: 220px;">
                     <div id="header-table-container" class="table-responsive position-absolute top-0 bottom-0 start-0 end-0" style="overflow-y: auto;">
                         {% if header_content %}
                             {{ header_content | safe }}
@@ -83,73 +120,177 @@
 
     </div>
 
-    <!-- Dolny wiersz: Wykres Plotly na pełną szerokość -->
-    <div class="row g-3">
-        <div class="col-12">
-            <div class="card shadow-sm border-0">
-                <div class="card-header bg-dark text-white py-2 d-flex justify-content-between align-items-center">
-                    <h6 class="card-title mb-0">Spectrum Plot</h6>
-                    <span id="active-filename-badge" class="badge bg-secondary font-monospace px-2 py-1"></span>
+    <!-- SEKCJA DOLNA: Widmo Dynamiczne (Lewo) | Single Spectrum + Light Curve (Prawo) -->
+<div class="row g-3 align-items-stretch">
+
+        <!-- LEWA STRONA: Widmo Dynamiczne (Waterfall) -->
+        <div class="col-lg-6 d-flex flex-column">
+            <div class="card shadow-sm border-0 h-100">
+                <div class="card-header bg-dark text-white py-2">
+                    <h6 class="card-title mb-0">Dynamic Spectrum</h6>
                 </div>
-                <div class="card-body p-1" style="height:650px; position: relative;">
-                    {% if spectrum_plot_i %}
-                        <div id="spectrum-chart" class="w-100 h-100"></div>
+                <div class="card-body p-2 d-flex flex-column" style="min-height: 750px;">
+                    {% if loaded_files %}
+                        <div id="dynamic-spectrum-chart" class="w-100 flex-grow-1"></div>
                     {% else %}
-                        <div class="text-muted text-center py-5">
-                            <em>Upload a FITS file to display the spectrum plot</em>
+                        <div class="text-muted text-center my-auto py-5">
+                            <em>Upload FITS files to display dynamic spectrum</em>
                         </div>
                     {% endif %}
                 </div>
             </div>
         </div>
-    </div>
 
-</div>
+        <!-- PRAWA STRONA: Podział 50/50 -->
+        <div class="col-lg-6 d-flex flex-column gap-3">
 
-{% if spectrum_plot_i %}
+            <!-- Prawe Górne: Widmo pojedyncze -->
+            <div class="card shadow-sm border-0 flex-fill">
+                <div class="card-header bg-dark text-white py-2 d-flex justify-content-between align-items-center">
+                    <h6 class="card-title mb-0">Single Spectrum</h6>
+                    <span id="active-filename-badge" class="badge bg-secondary font-monospace px-2 py-1"></span>
+                </div>
+                <div class="card-body p-1 d-flex flex-column" style="min-height: 350px;">
+                    {% if spectrum_plot_i %}
+                        <div id="spectrum-chart" class="w-100 flex-grow-1"></div>
+                    {% else %}
+                        <div class="text-muted text-center my-auto py-4">
+                            <em>Upload FITS files to display the spectrum plot</em>
+                        </div>
+                    {% endif %}
+                </div>
+            </div>
+
+            <!-- Prawe Dolne: Placeholder na Krzywą Blasku -->
+            <div class="card shadow-sm border-0 flex-fill">
+                <div class="card-header bg-dark text-white py-2">
+                    <h6 class="card-title mb-0">Light Curve</h6>
+                </div>
+                <div class="card-body p-2 d-flex flex-column justify-content-center align-items-center bg-dark-subtle" style="min-height: 350px;">
+                    <div id="light-curve-chart" class="w-100 h-100 d-flex flex-column justify-content-center align-items-center border border-dashed border-secondary rounded">
+                        <span class="text-muted fw-bold">Light Curve Placeholder</span>
+                        <small class="text-secondary mt-1">Miejsce na wykres integracji strumienia w czasie</small>
+                    </div>
+                </div>
+            </div>
+
+        </div>
 <script>
     document.addEventListener("DOMContentLoaded", () => {
-        const initialPlotData = {{ spectrum_plot_i | safe }};
         const chartDiv = document.getElementById('spectrum-chart');
+        const dynamicChartDiv = document.getElementById('dynamic-spectrum-chart');
         const headerContainer = document.getElementById('header-table-container');
         const itemButtons = document.querySelectorAll('.spectrum-item-btn');
         const filenameBadge = document.getElementById('active-filename-badge');
 
-        Plotly.newPlot(chartDiv, initialPlotData.data, initialPlotData.layout, {
-            responsive: true,
-            displayModeBar: false,
-            displaylogo: false
-        });
+        // Funkcja do pobierania i aktualizacji pojedynczego widma oraz nagłówka
+        async function updateSpectrum(index, xVal = null, yVal = null) {
+            // 1. Podświetlenie pliku na liście po prawej
+            const targetBtn = document.querySelector(`.spectrum-item-btn[data-index="${index}"]`);
+            if (targetBtn) {
+                itemButtons.forEach(b => b.classList.remove('active', 'fw-bold', 'text-white', 'bg-primary'));
+                targetBtn.classList.add('active', 'fw-bold', 'text-white', 'bg-primary');
+                targetBtn.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+            }
 
-        if (itemButtons.length > 0) {
+            // 2. Celownik na widmie dynamicznym (linia pionowa X + linia pozioma Y)
+            if (dynamicChartDiv && xVal !== null) {
+                const dynamicShapes = [{
+                    type: 'line',
+                    x0: xVal, x1: xVal,
+                    y0: 0, y1: 1, yref: 'paper',
+                    line: { color: '#ffffff', width: 1.5, dash: 'dash' }
+                }];
+
+                if (yVal !== null && yVal !== undefined) {
+                    dynamicShapes.push({
+                        type: 'line',
+                        x0: 0, x1: 1, xref: 'paper',
+                        y0: yVal, y1: yVal,
+                        line: { color: '#ffffff', width: 1.5, dash: 'dash' }
+                    });
+                }
+
+                Plotly.relayout(dynamicChartDiv, { shapes: dynamicShapes });
+            }
+
+            // 3. Pobierz dane widma z API
+            try {
+                const response = await fetch(`/api/spectrum/${index}`);
+                if (!response.ok) return;
+
+                const data = await response.json();
+
+                if (headerContainer) headerContainer.innerHTML = data.header_html;
+                if (filenameBadge) filenameBadge.textContent = data.filename;
+                if (chartDiv) Plotly.react(chartDiv, data.plot_data.data, data.plot_data.layout);
+            } catch (err) {
+                console.error("Error fetching spectrum data:", err);
+            }
+        }
+
+        // 1. Inicjalizacja pierwszego widma po załadowaniu
+        {% if spectrum_plot_i %}
+            const initialPlotData = {{ spectrum_plot_i | safe }};
+            if (chartDiv) {
+                Plotly.newPlot(chartDiv, initialPlotData.data, initialPlotData.layout, {
+                    responsive: true,
+                    displayModeBar: false,
+                    displaylogo: false
+                });
+            }
+        {% endif %}
+
+        if (itemButtons.length > 0 && filenameBadge) {
             filenameBadge.textContent = itemButtons[0].getAttribute('title');
         }
 
+        // 2. Obsługa klikania w elementy na liście plików
         itemButtons.forEach(btn => {
-            btn.addEventListener('click', async (e) => {
-                const targetBtn = e.currentTarget;
-                const index = targetBtn.dataset.index;
-
-                itemButtons.forEach(b => b.classList.remove('active', 'fw-bold', 'text-white', 'bg-primary'));
-                targetBtn.classList.add('active', 'fw-bold', 'text-white', 'bg-primary');
-
-                try {
-                    const response = await fetch(`/api/spectrum/${index}`);
-                    if (!response.ok) return;
-
-                    const data = await response.json();
-
-                    headerContainer.innerHTML = data.header_html;
-                    filenameBadge.textContent = data.filename;
-
-                    Plotly.react(chartDiv, data.plot_data.data, data.plot_data.layout);
-                } catch (err) {
-                    console.error("Error fetching cached spectrum data:", err);
-                }
+            btn.addEventListener('click', (e) => {
+                const index = e.currentTarget.dataset.index;
+                updateSpectrum(index);
             });
         });
+
+        // 3. Ładowanie widma dynamicznego i podpięcie zdarzenia kliknięcia
+        if (dynamicChartDiv) {
+            fetch("{{ url_for('main.dynamic_spectrum') }}")
+                .then(res => {
+                    if (!res.ok) throw new Error(`HTTP error ${res.status}`);
+                    return res.json();
+                })
+                .then(data => {
+                    Plotly.newPlot(dynamicChartDiv, data.plot_data.data, data.plot_data.layout, {
+                        responsive: true,
+                        displayModeBar: false,
+                        displaylogo: false
+                    });
+
+                    // NASŁUCHIWACZ KLIKNIĘĆ W HEATMAPĘ
+                    dynamicChartDiv.on('plotly_click', function(eventData) {
+                        if (!eventData || !eventData.points || eventData.points.length === 0) return;
+
+                        const pt = eventData.points[0];
+
+                        // Wyznaczenie scanIndex (kolumna w heatmapie)
+                        let scanIndex = null;
+                        if (Array.isArray(pt.pointNumber) && pt.pointNumber.length >= 2) {
+                            scanIndex = pt.pointNumber[1];
+                        } else if (pt.xIndex !== undefined) {
+                            scanIndex = pt.xIndex;
+                        }
+
+                        const xVal = pt.x !== undefined ? pt.x : null;
+                        const yVal = pt.y !== undefined ? pt.y : null;
+
+                        if (scanIndex !== null && scanIndex !== undefined) {
+                            updateSpectrum(scanIndex, xVal, yVal);
+                        }
+                    });
+                })
+                .catch(err => console.error("Error fetching dynamic spectrum:", err));
+        }
     });
 </script>
-{% endif %}
-
 {% endblock %}

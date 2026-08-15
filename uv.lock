@@ -628,7 +628,7 @@ wheels = [
 [[package]]
 name = "ncu-salsa-rt4"
 version = "0.1.4"
-source = { git = "https://github.com/dachshund-ncu/ncu-salsa-rt4#288ae79a20aa1af041a43c6c131594f34881b6b9" }
+source = { git = "https://github.com/dachshund-ncu/ncu-salsa-rt4.git#288ae79a20aa1af041a43c6c131594f34881b6b9" }
 dependencies = [
     { name = "astropy" },
     { name = "barycorrpy" },
@@ -1057,7 +1057,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "flask", specifier = ">=3.0.0" },
-    { name = "ncu-salsa-rt4", git = "https://github.com/dachshund-ncu/ncu-salsa-rt4" },
+    { name = "ncu-salsa-rt4", git = "https://github.com/dachshund-ncu/ncu-salsa-rt4.git" },
     { name = "pandas", specifier = ">=2.0.0" },
     { name = "plotly", specifier = ">=5.0.0" },
     { name = "waitress" },
