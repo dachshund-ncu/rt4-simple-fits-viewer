@@ -65,7 +65,7 @@ def _build_base_figure_template() -> dict:
     )
 
     fig.update_xaxes(
-        title_text="Velocity [km/s]",
+        title_text="Velocity (km/s)",
         showgrid=True,
         gridcolor="rgba(255,255,255,0.08)",
         showspikes=True,
@@ -126,7 +126,7 @@ def _build_light_curve_figure_template() -> dict:
     )
 
     fig.update_xaxes(
-        title_text="Time [MJD]",
+        title_text="Time (MJD)",
         showgrid=True,
         gridcolor="rgba(255,255,255,0.08)",
         showspikes=True,
@@ -359,7 +359,7 @@ def dynamic_spectrum():
             tickformat=".4f",
         ),
         yaxis=dict(
-            title="Radial Velocity (km/s)",
+            title="Velocity (km/s)",
             showgrid=True,
             gridcolor="#333333",
         ),

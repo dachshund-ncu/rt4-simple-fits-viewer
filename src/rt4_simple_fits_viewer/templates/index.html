@@ -364,13 +364,19 @@ document.addEventListener("DOMContentLoaded", () => {
             if (headerContainer) headerContainer.innerHTML = data.header_html;
             if (filenameBadge) filenameBadge.textContent = data.filename;
             if (chartDiv) {
-                // Zachowanie zakresu osi Y (prędkości) z widma dynamicznego na osi X widma 1D
+                // Synchronizacja osi X (prędkości) z osią Y widma dynamicznego
                 const { yRange } = getDynamicRanges();
                 if (yRange) {
                     data.plot_data.layout.xaxis = data.plot_data.layout.xaxis || {};
                     data.plot_data.layout.xaxis.range = [...yRange];
                     data.plot_data.layout.xaxis.autorange = false;
                 }
+
+                // Reskalowanie osi Y (strumień/natężenie) do danych nowej epoki
+                data.plot_data.layout.yaxis = data.plot_data.layout.yaxis || {};
+                data.plot_data.layout.yaxis.autorange = true;
+                delete data.plot_data.layout.yaxis.range;
+
                 data.plot_data.layout.uirevision = 'spec_const';
 
                 await Plotly.react(chartDiv, data.plot_data.data, data.plot_data.layout);
