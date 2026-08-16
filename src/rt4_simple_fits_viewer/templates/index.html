@@ -3,6 +3,14 @@
 {% block content %}
 
 <style>
+
+    #light-curve-chart .spikelayer line:first-child,
+    #light-curve-chart line.spikeline:first-child {
+        display: none !important;
+        stroke: transparent !important;
+        stroke-width: 0px !important;
+    }
+
     #spectrum-chart .spikelayer line:first-child,
     #spectrum-chart line.spikeline:first-child {
         display: none !important;
@@ -161,136 +169,353 @@
                 </div>
             </div>
 
-            <!-- Prawe Dolne: Placeholder na Krzywą Blasku -->
+            <!-- Prawy dół: krzywa blasku -->
             <div class="card shadow-sm border-0 flex-fill">
                 <div class="card-header bg-dark text-white py-2">
                     <h6 class="card-title mb-0">Light Curve</h6>
                 </div>
-                <div class="card-body p-2 d-flex flex-column justify-content-center align-items-center bg-dark-subtle" style="min-height: 350px;">
-                    <div id="light-curve-chart" class="w-100 h-100 d-flex flex-column justify-content-center align-items-center border border-dashed border-secondary rounded">
-                        <span class="text-muted fw-bold">Light Curve Placeholder</span>
-                        <small class="text-secondary mt-1">Miejsce na wykres integracji strumienia w czasie</small>
+                <div class="card-body p-1 d-flex flex-column" style="min-height: 350px;">
+                {% if light_curve_plot_i %}
+                    <div id="light-curve-chart" class="w-100 flex-grow-1"></div>
+                    <script>
+                        const initialLcData = {{ light_curve_plot_i | safe }};
+                        Plotly.newPlot('light-curve-chart', initialLcData.data, initialLcData.layout);
+                    </script>
+                {% else %}
+                    <div class="text-muted text-center my-auto py-4">
+                        <em>Upload FITS files to display light curve</em>
                     </div>
+                {% endif %}
                 </div>
             </div>
 
         </div>
 <script>
-    document.addEventListener("DOMContentLoaded", () => {
-        const chartDiv = document.getElementById('spectrum-chart');
-        const dynamicChartDiv = document.getElementById('dynamic-spectrum-chart');
-        const headerContainer = document.getElementById('header-table-container');
-        const itemButtons = document.querySelectorAll('.spectrum-item-btn');
-        const filenameBadge = document.getElementById('active-filename-badge');
+document.addEventListener("DOMContentLoaded", () => {
+    const chartDiv = document.getElementById('spectrum-chart');
+    const dynamicChartDiv = document.getElementById('dynamic-spectrum-chart');
+    const headerContainer = document.getElementById('header-table-container');
+    const itemButtons = document.querySelectorAll('.spectrum-item-btn');
+    const filenameBadge = document.getElementById('active-filename-badge');
+    const lightCurveChartDiv = document.getElementById('light-curve-chart');
 
-        // Funkcja do pobierania i aktualizacji pojedynczego widma oraz nagłówka
-        async function updateSpectrum(index, xVal = null, yVal = null) {
-            // 1. Podświetlenie pliku na liście po prawej
-            const targetBtn = document.querySelector(`.spectrum-item-btn[data-index="${index}"]`);
-            if (targetBtn) {
-                itemButtons.forEach(b => b.classList.remove('active', 'fw-bold', 'text-white', 'bg-primary'));
-                targetBtn.classList.add('active', 'fw-bold', 'text-white', 'bg-primary');
-                targetBtn.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-            }
+    // Zmienne stanu przechowujące aktualnie wybrane parametry
+    let currentScanIndex = 0;
+    let currentScanXVal = null;
+    let currentVelocity = null;
 
-            // 2. Celownik na widmie dynamicznym (linia pionowa X + linia pozioma Y)
-            if (dynamicChartDiv && xVal !== null) {
-                const dynamicShapes = [{
-                    type: 'line',
-                    x0: xVal, x1: xVal,
-                    y0: 0, y1: 1, yref: 'paper',
-                    line: { color: '#ffffff', width: 1.5, dash: 'dash' }
-                }];
+    // --- FUNKCJE POMOCNICZE DO RYSOWANIA LINII I POBIERANIA ZAKRESÓW ---
 
-                if (yVal !== null && yVal !== undefined) {
-                    dynamicShapes.push({
-                        type: 'line',
-                        x0: 0, x1: 1, xref: 'paper',
-                        y0: yVal, y1: yVal,
-                        line: { color: '#ffffff', width: 1.5, dash: 'dash' }
-                    });
-                }
+    // Pobranie wartości X (skan/czas) na podstawie indeksu
+    function getScanXValue(index) {
+        if (index === null || index === undefined) return null;
+        if (lightCurveChartDiv?.data?.[0]?.x?.[index] !== undefined) {
+            return lightCurveChartDiv.data[0].x[index];
+        }
+        if (dynamicChartDiv?.data?.[0]?.x?.[index] !== undefined) {
+            return dynamicChartDiv.data[0].x[index];
+        }
+        return index;
+    }
 
-                Plotly.relayout(dynamicChartDiv, { shapes: dynamicShapes });
-            }
+    // Pobranie aktualnego powiększenia z widma dynamicznego
+    function getDynamicRanges() {
+        if (!dynamicChartDiv || !dynamicChartDiv.layout) return { xRange: null, yRange: null };
+        const xRange = dynamicChartDiv.layout.xaxis?.range || null;
+        const yRange = dynamicChartDiv.layout.yaxis?.range || null;
+        return { xRange, yRange };
+    }
 
-            // 3. Pobierz dane widma z API
-            try {
-                const response = await fetch(`/api/spectrum/${index}`);
-                if (!response.ok) return;
+    // Rysowanie pełnego celownika (2 linie: pionowa i pozioma) na widmie dynamicznym
+    function updateDynamicSpectrumLines() {
+        if (!dynamicChartDiv || !dynamicChartDiv.data) return;
 
-                const data = await response.json();
+        const dynamicShapes = [];
 
-                if (headerContainer) headerContainer.innerHTML = data.header_html;
-                if (filenameBadge) filenameBadge.textContent = data.filename;
-                if (chartDiv) Plotly.react(chartDiv, data.plot_data.data, data.plot_data.layout);
-            } catch (err) {
-                console.error("Error fetching spectrum data:", err);
-            }
+        // 1. Pionowa linia (pozycja skanu / czasu)
+        const xVal = (currentScanXVal !== null && currentScanXVal !== undefined)
+            ? currentScanXVal
+            : getScanXValue(currentScanIndex);
+
+        if (xVal !== null && xVal !== undefined) {
+            dynamicShapes.push({
+                type: 'line',
+                x0: xVal, x1: xVal,
+                y0: 0, y1: 1, yref: 'paper',
+                line: { color: '#ffffff', width: 1.5, dash: 'dash' }
+            });
         }
 
-        // 1. Inicjalizacja pierwszego widma po załadowaniu
-        {% if spectrum_plot_i %}
-            const initialPlotData = {{ spectrum_plot_i | safe }};
+        // 2. Pozioma linia (prędkość radialna)
+        if (currentVelocity !== null && currentVelocity !== undefined) {
+            dynamicShapes.push({
+                type: 'line',
+                x0: 0, x1: 1, xref: 'paper',
+                y0: currentVelocity, y1: currentVelocity,
+                line: { color: '#ffffff', width: 1.5, dash: 'dash' }
+            });
+        }
+
+        Plotly.relayout(dynamicChartDiv, {
+            shapes: dynamicShapes,
+            uirevision: 'dynamic_const'
+        });
+    }
+
+    // Pionowa linia na widmie 1D (wskazuje prędkość radialną)
+    function setSpectrumLine(vel) {
+        if (!chartDiv || !chartDiv.data || vel === null || vel === undefined) return;
+        Plotly.relayout(chartDiv, {
+            shapes: [{
+                type: 'line',
+                x0: vel, x1: vel,
+                y0: 0, y1: 1, yref: 'paper',
+                line: { color: '#F20298', width: 1.5, dash: 'dash' }
+            }]
+        });
+    }
+
+    // Pionowa linia na krzywej blasku (wskazuje indeks skanu)
+    function setLightCurveLine(index) {
+        if (!lightCurveChartDiv || !lightCurveChartDiv.data || index === null || index === undefined) return;
+
+        const xTrace = lightCurveChartDiv.data[0]?.x;
+        const xVal = (xTrace && xTrace[index] !== undefined) ? xTrace[index] : index;
+
+        Plotly.relayout(lightCurveChartDiv, {
+            shapes: [{
+                type: 'line',
+                x0: xVal, x1: xVal,
+                y0: 0, y1: 1, yref: 'paper',
+                line: { color: '#F20298', width: 2, dash: 'dash' }
+            }]
+        });
+    }
+
+    // --- ASYNCHRONICZNE POBIERANIE DANYCH ---
+
+    // Pobieranie i aktualizacja krzywej blasku dla wybranej prędkości Y
+    async function updateLightCurve(vel) {
+        if (!lightCurveChartDiv || vel === null || vel === undefined) return;
+        currentVelocity = vel;
+
+        try {
+            const response = await fetch(`/api/light_curve?velocity=${encodeURIComponent(vel)}`);
+            if (!response.ok) return;
+
+            const data = await response.json();
+
+            // Zachowanie zakresu osi X z widma dynamicznego (skany/czas)
+            const { xRange } = getDynamicRanges();
+            if (xRange) {
+                data.plot_data.layout.xaxis = data.plot_data.layout.xaxis || {};
+                data.plot_data.layout.xaxis.range = [...xRange];
+                data.plot_data.layout.xaxis.autorange = false;
+            }
+            data.plot_data.layout.uirevision = 'lc_const';
+
+            await Plotly.react(lightCurveChartDiv, data.plot_data.data, data.plot_data.layout);
+            setLightCurveLine(currentScanIndex);
+        } catch (err) {
+            console.error("Error fetching light curve data:", err);
+        }
+    }
+
+    // Pobieranie i aktualizacja widma 1D oraz nagłówka FITS
+    async function updateSpectrum(index, xVal = null, yVal = null) {
+        currentScanIndex = index;
+
+        if (yVal !== null && yVal !== undefined) {
+            currentVelocity = yVal;
+        }
+
+        if (xVal !== null && xVal !== undefined) {
+            currentScanXVal = xVal;
+        } else {
+            currentScanXVal = getScanXValue(index);
+        }
+
+        // 1. Podświetlenie pliku na liście po prawej
+        const targetBtn = document.querySelector(`.spectrum-item-btn[data-index="${index}"]`);
+        if (targetBtn) {
+            itemButtons.forEach(b => b.classList.remove('active', 'fw-bold', 'text-white', 'bg-primary'));
+            targetBtn.classList.add('active', 'fw-bold', 'text-white', 'bg-primary');
+            targetBtn.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+        }
+
+        // 2. Aktualizacja krzywej blasku
+        if (currentVelocity !== null && currentVelocity !== undefined) {
+            await updateLightCurve(currentVelocity);
+        }
+
+        // 3. Celownik na widmie dynamicznym (2 linie: pionowa i pozioma)
+        updateDynamicSpectrumLines();
+
+        // 4. Ustawienie linii na krzywej blasku
+        setLightCurveLine(currentScanIndex);
+
+        // 5. Pobranie danych pojedynczego widma z API
+        try {
+            const response = await fetch(`/api/spectrum/${index}`);
+            if (!response.ok) return;
+
+            const data = await response.json();
+
+            if (headerContainer) headerContainer.innerHTML = data.header_html;
+            if (filenameBadge) filenameBadge.textContent = data.filename;
             if (chartDiv) {
-                Plotly.newPlot(chartDiv, initialPlotData.data, initialPlotData.layout, {
+                // Zachowanie zakresu osi Y (prędkości) z widma dynamicznego na osi X widma 1D
+                const { yRange } = getDynamicRanges();
+                if (yRange) {
+                    data.plot_data.layout.xaxis = data.plot_data.layout.xaxis || {};
+                    data.plot_data.layout.xaxis.range = [...yRange];
+                    data.plot_data.layout.xaxis.autorange = false;
+                }
+                data.plot_data.layout.uirevision = 'spec_const';
+
+                await Plotly.react(chartDiv, data.plot_data.data, data.plot_data.layout);
+                setSpectrumLine(currentVelocity);
+            }
+        } catch (err) {
+            console.error("Error fetching spectrum data:", err);
+        }
+    }
+
+    // --- INICJALIZACJA I OBSŁUGA ZDARZEŃ KLIKNIĘĆ ---
+
+    // 1. Inicjalizacja widma 1D
+    {% if spectrum_plot_i %}
+        const initialPlotData = {{ spectrum_plot_i | safe }};
+        if (chartDiv) {
+            initialPlotData.layout.uirevision = 'spec_const';
+            Plotly.newPlot(chartDiv, initialPlotData.data, initialPlotData.layout, {
+                responsive: true,
+                displayModeBar: false,
+                displaylogo: false
+            });
+
+            chartDiv.on('plotly_click', (eventData) => {
+                if (!eventData?.points?.length) return;
+                const selectedVel = eventData.points[0].x;
+
+                currentVelocity = selectedVel;
+                setSpectrumLine(currentVelocity);
+                updateLightCurve(currentVelocity);
+                updateDynamicSpectrumLines();
+            });
+        }
+    {% endif %}
+
+    // 2. Inicjalizacja krzywej blasku
+    {% if light_curve_plot_i %}
+        const initialLCData = {{ light_curve_plot_i | safe }};
+        if (lightCurveChartDiv) {
+            initialLCData.layout.uirevision = 'lc_const';
+            Plotly.newPlot(lightCurveChartDiv, initialLCData.data, initialLCData.layout, {
+                responsive: true,
+                displayModeBar: false,
+                displaylogo: false
+            }).then(() => {
+                setLightCurveLine(currentScanIndex);
+            });
+
+            lightCurveChartDiv.on('plotly_click', (eventData) => {
+                if (!eventData?.points?.length) return;
+                const pt = eventData.points[0];
+                const scanIndex = pt.pointIndex !== undefined ? pt.pointIndex : Math.round(pt.x);
+                const xVal = pt.x !== undefined ? pt.x : getScanXValue(scanIndex);
+
+                currentScanIndex = scanIndex;
+                currentScanXVal = xVal;
+
+                setLightCurveLine(currentScanIndex);
+                updateSpectrum(scanIndex, currentScanXVal, currentVelocity);
+            });
+        }
+    {% endif %}
+
+    if (itemButtons.length > 0 && filenameBadge) {
+        filenameBadge.textContent = itemButtons[0].getAttribute('title');
+    }
+
+    // 3. Klikanie w listę plików
+    itemButtons.forEach(btn => {
+        btn.addEventListener('click', (e) => {
+            const index = parseInt(e.currentTarget.dataset.index, 10);
+            updateSpectrum(index, getScanXValue(index), currentVelocity);
+        });
+    });
+
+    // 4. Ładowanie widma dynamicznego i obsługa synchronizacji oraz kliknięć
+    if (dynamicChartDiv) {
+        fetch("{{ url_for('main.dynamic_spectrum') }}")
+            .then(res => {
+                if (!res.ok) throw new Error(`HTTP error ${res.status}`);
+                return res.json();
+            })
+            .then(data => {
+                data.plot_data.layout.uirevision = 'dynamic_const';
+
+                Plotly.newPlot(dynamicChartDiv, data.plot_data.data, data.plot_data.layout, {
                     responsive: true,
                     displayModeBar: false,
                     displaylogo: false
+                }).then(() => {
+                    updateDynamicSpectrumLines();
                 });
-            }
-        {% endif %}
 
-        if (itemButtons.length > 0 && filenameBadge) {
-            filenameBadge.textContent = itemButtons[0].getAttribute('title');
-        }
+                // JEDNOKIERUNKOWA SYNCHRONIZACJA: Widmo dynamiczne -> Pozostałe wykresy
+                dynamicChartDiv.on('plotly_relayout', (eventdata) => {
+                    const hasXChange = eventdata['xaxis.range[0]'] !== undefined || eventdata['xaxis.autorange'] !== undefined;
+                    const hasYChange = eventdata['yaxis.range[0]'] !== undefined || eventdata['yaxis.autorange'] !== undefined;
 
-        // 2. Obsługa klikania w elementy na liście plików
-        itemButtons.forEach(btn => {
-            btn.addEventListener('click', (e) => {
-                const index = e.currentTarget.dataset.index;
-                updateSpectrum(index);
-            });
-        });
+                    if (!hasXChange && !hasYChange) return;
 
-        // 3. Ładowanie widma dynamicznego i podpięcie zdarzenia kliknięcia
-        if (dynamicChartDiv) {
-            fetch("{{ url_for('main.dynamic_spectrum') }}")
-                .then(res => {
-                    if (!res.ok) throw new Error(`HTTP error ${res.status}`);
-                    return res.json();
-                })
-                .then(data => {
-                    Plotly.newPlot(dynamicChartDiv, data.plot_data.data, data.plot_data.layout, {
-                        responsive: true,
-                        displayModeBar: false,
-                        displaylogo: false
-                    });
+                    // Synchronizacja osi Y dynamicznego (prędkość) -> osi X widma 1D
+                    if (eventdata['yaxis.range[0]'] !== undefined && chartDiv) {
+                        Plotly.relayout(chartDiv, {
+                            'xaxis.range[0]': eventdata['yaxis.range[0]'],
+                            'xaxis.range[1]': eventdata['yaxis.range[1]'],
+                            'xaxis.autorange': false
+                        });
+                    } else if (eventdata['yaxis.autorange'] && chartDiv) {
+                        Plotly.relayout(chartDiv, { 'xaxis.autorange': true });
+                    }
 
-                    // NASŁUCHIWACZ KLIKNIĘĆ W HEATMAPĘ
-                    dynamicChartDiv.on('plotly_click', function(eventData) {
-                        if (!eventData || !eventData.points || eventData.points.length === 0) return;
+                    // Synchronizacja osi X dynamicznego (skan/czas) -> osi X krzywej blasku
+                    if (eventdata['xaxis.range[0]'] !== undefined && lightCurveChartDiv) {
+                        Plotly.relayout(lightCurveChartDiv, {
+                            'xaxis.range[0]': eventdata['xaxis.range[0]'],
+                            'xaxis.range[1]': eventdata['xaxis.range[1]'],
+                            'xaxis.autorange': false
+                        });
+                    } else if (eventdata['xaxis.autorange'] && lightCurveChartDiv) {
+                        Plotly.relayout(lightCurveChartDiv, { 'xaxis.autorange': true });
+                    }
+                });
 
-                        const pt = eventData.points[0];
+                dynamicChartDiv.on('plotly_click', function(eventData) {
+                    if (!eventData?.points?.length) return;
 
-                        // Wyznaczenie scanIndex (kolumna w heatmapie)
-                        let scanIndex = null;
-                        if (Array.isArray(pt.pointNumber) && pt.pointNumber.length >= 2) {
-                            scanIndex = pt.pointNumber[1];
-                        } else if (pt.xIndex !== undefined) {
-                            scanIndex = pt.xIndex;
-                        }
+                    const pt = eventData.points[0];
 
-                        const xVal = pt.x !== undefined ? pt.x : null;
-                        const yVal = pt.y !== undefined ? pt.y : null;
+                    let scanIndex = null;
+                    if (Array.isArray(pt.pointNumber) && pt.pointNumber.length >= 2) {
+                        scanIndex = pt.pointNumber[1];
+                    } else if (pt.xIndex !== undefined) {
+                        scanIndex = pt.xIndex;
+                    }
 
-                        if (scanIndex !== null && scanIndex !== undefined) {
-                            updateSpectrum(scanIndex, xVal, yVal);
-                        }
-                    });
-                })
-                .catch(err => console.error("Error fetching dynamic spectrum:", err));
-        }
-    });
+                    const xVal = pt.x !== undefined ? pt.x : null;
+                    const yVal = pt.y !== undefined ? pt.y : null;
+
+                    if (scanIndex !== null && scanIndex !== undefined) {
+                        updateSpectrum(scanIndex, xVal, yVal);
+                    }
+                });
+            })
+            .catch(err => console.error("Error fetching dynamic spectrum:", err));
+    }
+});
 </script>
 {% endblock %}
