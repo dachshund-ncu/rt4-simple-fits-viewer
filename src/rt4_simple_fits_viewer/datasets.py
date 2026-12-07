@@ -1,6 +1,5 @@
 """Load reduced FITS observations without HTTP or workspace state."""
 
-from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
 from tempfile import TemporaryDirectory
@@ -37,11 +36,11 @@ class Dataset:
         return self._spectra[index]
 
 
-def load_dataset(sources, *, max_files, max_bytes, max_samples):
+def load_dataset(sources, *, max_files=None, max_bytes=None, max_samples=None):
     """Eagerly read trusted Paths or seekable named uploads without retaining input handles."""
     if not sources:
         raise ViewerError("no_files", "Choose one or more reduced RT4 FITS files.", 400)
-    if len(sources) > max_files:
+    if max_files is not None and len(sources) > max_files:
         raise ViewerError("too_many_files", f"Choose at most {max_files} FITS files.", 413)
     total_bytes = total_samples = 0
     spectra = []
@@ -50,11 +49,11 @@ def load_dataset(sources, *, max_files, max_bytes, max_samples):
         filename = source.name if local else source.filename.rsplit("/", 1)[-1]
         name = PureWindowsPath(filename).name
         try:
-            with source.open("rb") if local else nullcontext(source.stream) as stream:
-                total_bytes += stream.seek(0, 2)
+            if max_bytes is not None:
+                total_bytes += source.stat().st_size if local else source.stream.seek(0, 2)
                 if total_bytes > max_bytes:
                     raise ViewerError("dataset_too_large", "The FITS files exceed the dataset byte limit.", 413)
-                spectrum = FitsSpectrum(str(source) if local else source)
+            spectrum = FitsSpectrum(str(source) if local else source)
         except FitsLoadError as exc:
             # Native FITS error details can contain the staged or local path.
             issue = str(exc).partition(f"FITS {filename!r}, ")[2].partition(":")[0]
@@ -66,9 +65,10 @@ def load_dataset(sources, *, max_files, max_bytes, max_samples):
             raise ViewerError("unreadable_file", f"{name} could not be read. Check the file and try again.") from None
         spectrum.fits_original_fname = name
         spectrum.fits_input = None
-        total_samples += len(spectrum.velocity_table)
-        if total_samples > max_samples:
-            raise ViewerError("too_many_samples", "The series exceeds the decoded channel limit. Load fewer observations.", 413)
+        if max_samples is not None:
+            total_samples += len(spectrum.velocity_table)
+            if total_samples > max_samples:
+                raise ViewerError("too_many_samples", "The series exceeds the decoded channel limit. Load fewer observations.", 413)
         for array in (spectrum.velocity_table, spectrum.i_tab, spectrum.v_tab, spectrum.lhc_tab, spectrum.rhc_tab):
             array.flags.writeable = False
         spectra.append(spectrum)

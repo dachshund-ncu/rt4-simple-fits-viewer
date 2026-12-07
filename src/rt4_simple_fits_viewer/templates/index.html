@@ -1,86 +1,103 @@
 {% extends "base.html" %}
+{% from "_loader.html" import icon, loader %}
 {% block content %}
-<div id="viewer" data-dataset-url="{{ dataset_url or '' }}">
-    {% if message %}<p class="alert alert-danger" role="alert">{{ message }}</p>{% endif %}
-    <div class="row g-3 mb-3 align-items-stretch">
-        <section class="col-md-5">
-            <div class="card shadow-sm border-0 h-100">
-                <h1 class="card-header bg-dark text-white py-2 h6">Load FITS Spectra</h1>
-                <div class="card-body p-2">
-                    <form id="upload-form" action="{{ url_for('main.load_fits_file') }}" method="post" enctype="multipart/form-data">
-                        <input type="hidden" name="csrf" value="{{ csrf }}">
-                        <input type="hidden" name="revision" value="{{ revision }}">
-                        <label class="visually-hidden" for="fits-input">Reduced RT4 FITS files</label>
-                        <input id="fits-input" class="form-control form-control-sm mb-2" type="file" name="fits_spectral_file" accept=".fits,.fit,.fts" multiple required>
-                        <button type="submit" class="btn btn-primary btn-sm w-100">
-                            {{ 'Replace Dataset' if dataset_url else 'Load Files' }}
-                        </button>
-                    </form>
-                    <p id="upload-status" class="small mb-0" role="status"></p>
-                    {% if dataset_url %}
-                    <div class="d-flex justify-content-between align-items-center mt-2 mb-1">
-                        <span id="dataset-status" class="small" role="status">Loading observations…</span>
-                        <form action="{{ url_for('main.close_dataset') }}" method="post">
-                            <input type="hidden" name="csrf" value="{{ csrf }}">
-                            <input type="hidden" name="revision" value="{{ revision }}">
-                            <button type="submit" class="btn btn-outline-secondary btn-sm">Close Dataset</button>
-                        </form>
-                    </div>
-                    <div class="list-group overflow-auto" id="file-selector-list" aria-label="Observations"></div>
-                    {% endif %}
-                </div>
-            </div>
-        </section>
-
-        <section class="col-md-7">
-            <div class="card shadow-sm border-0 h-100">
-                <h2 class="card-header bg-dark text-white py-2 h6">Header Data</h2>
-                <div class="card-body p-0">
-                    <div id="header-table-container" class="table-responsive">
-                        <p class="text-center text-muted small my-3">No observation selected</p>
-                    </div>
-                </div>
-            </div>
-        </section>
+<header class="app-header flex flex-wrap items-center justify-between gap-2">
+    <div class="flex min-w-0 flex-wrap items-center gap-2">
+        <span class="app-name flex items-center gap-2">
+            <img src="{{ url_for('static', filename=brand.icon) }}" alt="" width="24" height="24">
+            <strong>{{ brand.name }}</strong>
+        </span>
+        {% if dataset_url %}
+        <button type="button" id="open-loader" class="control">{{ icon('folder-open') }} Open Dataset…</button>
+        <form action="{{ url_for('main.close_dataset') }}" method="post">
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            <input type="hidden" name="revision" value="{{ revision }}">
+            <button type="submit" class="control">{{ icon('log-out') }} Close Dataset</button>
+        </form>
+        {% endif %}
     </div>
+    <div class="flex items-center gap-3">
+        <span class="institution" title="{{ brand.university }}"><strong>{{ brand.institution }}</strong> <span aria-hidden="true">|</span> {{ brand.department }}</span>
+        <label class="flex items-center gap-1 text-xs">Theme
+            <select id="theme-select" class="control">
+                <option value="light">Light</option>
+                <option value="dark">Dark</option>
+            </select>
+        </label>
+    </div>
+</header>
+<main id="viewer" data-dataset-url="{{ dataset_url or '' }}">
+    {% if not dataset_url %}
+    <section class="welcome">
+        <div class="welcome-intro flex items-center gap-3">
+            <img src="{{ url_for('static', filename=brand.icon) }}" alt="" width="46" height="46">
+            <div>
+                <h1>{{ brand.name }}</h1>
+                <p>{{ brand.description }}</p>
+            </div>
+        </div>
+        <section class="welcome-panel">
+            <h2>Get started</h2>
+            {{ loader(csrf, revision, message, config.FITS_MAX_FILES, config.FITS_MAX_BYTES) }}
+        </section>
+    </section>
+    {% else %}
+    <dialog id="dataset-loader" aria-labelledby="loader-title" {% if message %}data-reopen{% endif %}>
+        <h2 id="loader-title">Open Dataset</h2>
+        {{ loader(csrf, revision, message, config.FITS_MAX_FILES, config.FITS_MAX_BYTES) }}
+    </dialog>
+    <div class="workspace" id="workspace">
+        <aside class="observations" aria-labelledby="observations-heading">
+            <h2 id="observations-heading" class="section-bar">Observations</h2>
+            <div id="dataset-status" class="dataset-summary" role="status">Loading observations…</div>
+            <div id="file-selector-list" aria-label="Observations"></div>
+        </aside>
 
-    <div class="row g-3">
-        <section class="col-lg-6">
-            <div class="card shadow-sm border-0 h-100">
-                <div class="card-header bg-dark text-white py-2 d-flex justify-content-between align-items-center">
-                    <h2 class="h6 mb-0">Dynamic Spectrum</h2>
-                    {% if dataset_url %}
-                    <select id="polarization" class="form-select form-select-sm w-auto" aria-label="Dynamic spectrum polarization">
+        <div class="work-area">
+            <nav class="tabs flex flex-wrap" role="tablist" aria-label="Scientific views">
+                <button type="button" role="tab" id="tab-dynamic" aria-selected="true" aria-controls="view-panels" data-view="dynamic">{{ icon('grid-3x3') }} Dynamic Spectrum</button>
+                <button type="button" role="tab" id="tab-spectrum" aria-selected="false" aria-controls="view-panels" tabindex="-1" data-view="spectrum">{{ icon('chart-line') }} Single Spectrum</button>
+                <button type="button" role="tab" id="tab-light" aria-selected="false" aria-controls="view-panels" tabindex="-1" data-view="light">{{ icon('chart-scatter') }} Light Curve</button>
+                <button type="button" role="tab" id="tab-properties" aria-selected="false" aria-controls="view-panels" tabindex="-1" data-view="properties">{{ icon('file-text') }} Observation Properties</button>
+            </nav>
+            <div class="toolbar flex flex-wrap items-center gap-2">
+                <label class="flex items-center gap-2">Dynamic polarization
+                    <select id="polarization" class="control" aria-label="Dynamic spectrum polarization">
                         <option>I</option><option>V</option><option>LHC</option><option>RHC</option>
                     </select>
-                    {% endif %}
-                </div>
-                <div class="card-body p-2">
-                    <p id="dynamic-status" class="small plot-status" role="status">{{ 'Loading dynamic spectrum…' if dataset_url else 'Load FITS files to view the dynamic spectrum.' }}</p>
-                    <div id="dynamic-spectrum-chart" class="scientific-plot dynamic-plot" hidden></div>
-                </div>
+                </label>
+                <button id="reset-zoom" class="control" type="button" disabled>{{ icon('maximize') }} Reset Zoom</button>
+                <span id="active-filename-badge" class="truncate muted"></span>
             </div>
-        </section>
-
-        <div class="col-lg-6 d-flex flex-column gap-3">
-            <section class="card shadow-sm border-0">
-                <div class="card-header bg-dark text-white py-2 d-flex justify-content-between align-items-center">
-                    <h2 class="h6 mb-0">Single Spectrum</h2>
-                    <span id="active-filename-badge" class="badge bg-secondary font-monospace text-truncate"></span>
-                </div>
-                <div class="card-body p-2">
-                    <p id="spectrum-status" class="small plot-status" role="status">{{ 'Loading spectrum…' if dataset_url else 'Load FITS files to view a spectrum.' }}</p>
+            <div id="view-panels" class="plot-grid" data-view="dynamic" role="tabpanel" aria-labelledby="tab-dynamic">
+                <section class="plot-panel" data-panel="dynamic">
+                    <h2 class="section-bar">Dynamic Spectrum</h2>
+                    <p id="dynamic-status" class="plot-status" role="status">Loading dynamic spectrum…</p>
+                    <div id="dynamic-spectrum-chart" class="scientific-plot" hidden></div>
+                </section>
+                <section class="plot-panel" data-panel="spectrum">
+                    <h2 class="section-bar">Single Spectrum</h2>
+                    <p id="spectrum-status" class="plot-status" role="status">Loading spectrum…</p>
                     <div id="spectrum-chart" class="scientific-plot" hidden></div>
-                </div>
-            </section>
-            <section class="card shadow-sm border-0">
-                <h2 class="card-header bg-dark text-white py-2 h6">Light Curve</h2>
-                <div class="card-body p-2">
-                    <p id="light-status" class="small plot-status" role="status">{{ 'Loading light curve…' if dataset_url else 'Load FITS files to view a light curve.' }}</p>
+                </section>
+                <section class="plot-panel" data-panel="light">
+                    <h2 class="section-bar">Light Curve</h2>
+                    <p id="light-status" class="plot-status" role="status">Loading light curve…</p>
                     <div id="light-curve-chart" class="scientific-plot" hidden></div>
-                </div>
-            </section>
+                </section>
+                <section class="plot-panel" data-panel="properties">
+                    <h2 class="section-bar">Observation Properties</h2>
+                    <div id="header-table-container">
+                        <p class="muted p-2">No observation selected</p>
+                    </div>
+                </section>
+            </div>
         </div>
     </div>
-</div>
+    <footer class="status-bar flex flex-wrap items-center gap-x-4 gap-y-1">
+        <span id="observation-readout" role="status">No observation selected</span>
+        <span id="channel-readout" role="status">No channel selected</span>
+    </footer>
+    {% endif %}
+</main>
 {% endblock %}

@@ -1,0 +1,211 @@
+@import "tailwindcss" source(none);
+@source "../src/rt4_simple_fits_viewer/templates";
+@source "../src/rt4_simple_fits_viewer/static/scripts";
+
+@layer base {
+  :root {
+    color-scheme: dark;
+    --canvas: #121212;
+    --surface: #1c1c1c;
+    --panel: #252525;
+    --raised: #303030;
+    --outline: #484848;
+    --foreground: #fff;
+    --muted: #bdbdbd;
+    --accent: #c2185b;
+    --on-accent: #fff;
+    --selected: #372e33;
+    --focus: #e38fb1;
+    --warning: #f2bf87;
+    --plot-grid: #414141;
+    --crosshair: #f4c278;
+    font: 14px/1.45 system-ui, sans-serif;
+    color: var(--foreground);
+    background: var(--canvas);
+  }
+  :root[data-theme="light"] {
+    color-scheme: light;
+    --canvas: #fff8fa;
+    --surface: #fff;
+    --panel: #f5e9ee;
+    --raised: #efe3e8;
+    --outline: #d6c4cc;
+    --foreground: #21191d;
+    --muted: #514349;
+    --accent: #8e3d61;
+    --selected: #f3dfe7;
+    --focus: #8e3d61;
+    --warning: #823619;
+    --plot-grid: #e1d2da;
+    --crosshair: #8e3d61;
+  }
+  :focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+  [hidden] { display: none !important; }
+  button, select { cursor: pointer; }
+  button:disabled, select:disabled { cursor: default; opacity: .58; }
+}
+
+@layer components {
+  .app-header {
+    min-height: 48px;
+    padding: 6px 12px;
+    background: var(--panel);
+    border-bottom: 1px solid var(--outline);
+  }
+  .app-name { padding-right: 9px; white-space: nowrap; }
+  .institution { color: var(--muted); font-size: 13px; white-space: nowrap; }
+  .icon {
+    display: inline-block;
+    flex: none;
+    width: 15px;
+    height: 15px;
+    background: currentColor;
+    mask: var(--icon) center / contain no-repeat;
+  }
+  .control {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-height: 29px;
+    border: 1px solid var(--outline);
+    border-radius: 4px;
+    padding: 3px 9px;
+    background: var(--panel);
+    color: var(--foreground);
+    font-size: 13px;
+  }
+  select.control { display: inline-block; padding-right: 4px; }
+  .control:hover:not(:disabled) { background: var(--raised); border-color: var(--focus); }
+  .primary, .primary:hover:not(:disabled) { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+  .primary:hover:not(:disabled) { filter: brightness(1.13); }
+  .muted { color: var(--muted); }
+  .welcome { max-width: 860px; padding: 24px; margin-inline: auto; }
+  .welcome-intro { margin-bottom: 16px; }
+  .welcome h1 { font-size: 25px; font-weight: 650; }
+  .welcome-intro p { color: var(--muted); }
+  .welcome-panel, dialog {
+    background: var(--panel);
+    border: 1px solid var(--outline);
+    border-radius: 5px;
+    padding: 15px 18px 17px;
+  }
+  .welcome-panel h2, dialog h2 { font-size: 16px; font-weight: 650; margin-bottom: 10px; }
+  dialog { color: var(--foreground); margin: auto; width: min(620px, calc(100vw - 24px)); }
+  dialog::backdrop { background: #0008; }
+  #upload-form { display: grid; gap: 10px; }
+  .drop-zone {
+    border: 1px dashed var(--outline);
+    border-radius: 4px;
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 9px 13px;
+    padding: 13px;
+    color: var(--muted);
+    background: var(--surface);
+  }
+  .drop-zone[data-dragging], .drop-zone:focus-within { border-color: var(--focus); background: var(--selected); }
+  .picker { cursor: pointer; }
+  .file-selection ul { max-height: 205px; overflow: auto; margin-top: 5px; border: 1px solid var(--outline); }
+  .file-selection li {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    align-items: center;
+    gap: 10px;
+    padding: 4px 7px;
+    background: var(--surface);
+  }
+  .file-selection li + li { border-top: 1px solid var(--outline); }
+  .file-selection li > :first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  progress { width: 100px; accent-color: var(--accent); }
+  .notice { color: var(--warning); border-left: 3px solid currentColor; padding: 5px 8px; overflow-wrap: anywhere; }
+  .workspace {
+    display: grid;
+    grid-template-columns: clamp(185px, 17vw, 255px) minmax(0, 1fr);
+    min-height: 625px;
+    height: calc(100dvh - 79px);
+  }
+  .observations, .work-area { min-width: 0; min-height: 0; }
+  .observations {
+    display: flex;
+    flex-direction: column;
+    background: var(--panel);
+    border-right: 1px solid var(--outline);
+  }
+  .section-bar {
+    border-bottom: 1px solid var(--outline);
+    padding: 5px 9px;
+    background: var(--panel);
+    font-size: 13px;
+    font-weight: 600;
+  }
+  .dataset-summary { padding: 8px 9px; border-bottom: 1px solid var(--outline); overflow-wrap: anywhere; }
+  #file-selector-list { overflow: auto; }
+  .observation-button {
+    display: block;
+    text-align: left;
+    width: 100%;
+    padding: 6px 8px;
+    border-bottom: 1px solid var(--outline);
+    border-left: 3px solid transparent;
+  }
+  .observation-button:hover { background: var(--raised); }
+  .observation-button[aria-pressed="true"] { background: var(--selected); border-left-color: var(--accent); }
+  .observation-button span, .observation-button small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .observation-button small { color: var(--muted); margin-top: 2px; }
+  .work-area { display: flex; flex-direction: column; }
+  .tabs { padding: 4px 6px 0; gap: 3px; border-bottom: 1px solid var(--outline); background: var(--canvas); }
+  .tabs button {
+    display: inline-flex;
+    gap: 6px;
+    align-items: center;
+    min-height: 33px;
+    padding: 4px 9px;
+    border: 1px solid var(--outline);
+    border-radius: 4px 4px 0 0;
+    background: var(--panel);
+    font-size: 13px;
+  }
+  .tabs button:hover { background: var(--raised); }
+  .tabs button[aria-selected="true"] { background: var(--selected); box-shadow: inset 0 2px var(--accent); }
+  .toolbar { padding: 4px 7px; background: var(--panel); border-bottom: 1px solid var(--outline); font-size: 13px; }
+  .toolbar #active-filename-badge { min-width: 0; max-width: 330px; }
+  .plot-grid {
+    flex: 1;
+    min-height: 0;
+    display: grid;
+    background: var(--outline);
+    gap: 1px;
+  }
+  .plot-grid[data-view="dynamic"] { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); grid-template-rows: repeat(2, minmax(0, 1fr)); }
+  .plot-grid[data-view="dynamic"] [data-panel="dynamic"] { grid-row: span 2; }
+  .plot-panel { min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--surface); }
+  .plot-grid[data-view="dynamic"] [data-panel="properties"],
+  .plot-grid:not([data-view="dynamic"]) .plot-panel:not([data-active]) { display: none; }
+  .plot-status { color: var(--muted); padding: 3px 9px 0; font-size: 12px; }
+  .plot-status:empty { display: none; }
+  .plot-status[data-error] { color: var(--warning); }
+  .scientific-plot { flex: 1; width: 100%; min-height: 0; }
+  .scientific-plot .modebar-btn path { fill: var(--muted); }
+  .scientific-plot .modebar-btn:is(.active, :hover) path { fill: var(--foreground); }
+  #header-table-container { overflow-y: auto; }
+  #header-table-container table { width: 100%; text-align: left; }
+  #header-table-container :is(th, td) { width: 50%; padding: 5px 11px; vertical-align: top; overflow-wrap: anywhere; }
+  #header-table-container tr:nth-child(even) { background: var(--panel); }
+  .status-bar { min-height: 31px; border-top: 1px solid var(--outline); background: var(--panel); padding: 5px 10px; font-size: 12px; }
+  @media (max-width: 850px) {
+    .workspace { height: auto; grid-template-columns: minmax(0, 1fr); min-height: 0; }
+    .observations { border-right: 0; }
+    #file-selector-list { max-height: 122px; }
+    .plot-grid[data-view="dynamic"] { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; }
+    .plot-grid[data-view="dynamic"] [data-panel="dynamic"] { grid-row: auto; }
+    .scientific-plot { min-height: 320px; }
+    .plot-grid:not([data-view="dynamic"]) .scientific-plot { min-height: 450px; }
+    .welcome { padding: 16px; }
+  }
+  @media (max-width: 420px) {
+    .institution { font-size: 11px; }
+    .tabs button { font-size: 12px; }
+  }
+}

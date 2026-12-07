@@ -1,0 +1,30 @@
+{% macro loader(csrf, revision, message=None, files_limit=None, bytes_limit=None) %}
+<form id="upload-form" action="{{ url_for('main.load_fits_file') }}" method="post" enctype="multipart/form-data"
+      {% if files_limit is not none %}data-max-files="{{ files_limit }}"{% endif %}
+      {% if bytes_limit is not none %}data-max-bytes="{{ bytes_limit }}"{% endif %}>
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="revision" value="{{ revision }}">
+    <div id="drop-zone" class="drop-zone">
+        <label for="fits-input" class="control picker">
+            {{ icon('files') }} Choose FITS files…
+        </label>
+        <input id="fits-input" class="sr-only" type="file" name="fits_spectral_file" accept=".fits,.fit,.fts" multiple>
+        <p>Drop reduced RT4 FITS files here to add them to the selection.</p>
+    </div>
+    <div id="selection" class="file-selection" hidden>
+        <p id="file-summary" class="muted text-xs" aria-live="polite"></p>
+        <ul id="selected-files" aria-label="Selected files"></ul>
+    </div>
+    <div class="flex flex-wrap items-center gap-2">
+        <button id="submit-files" type="submit" class="control primary">{{ 'Replace Dataset' if revision else 'Load Dataset' }}</button>
+        {% if revision %}<button type="button" class="control" data-close-loader>Cancel</button>{% endif %}
+        <progress id="upload-progress" max="100" aria-label="Upload progress" hidden></progress>
+        <p id="upload-status" role="status"></p>
+    </div>
+    <p id="upload-error" class="notice" role="alert" {% if not message %}hidden{% endif %}>{{ message or '' }}</p>
+</form>
+{% endmacro %}
+
+{% macro icon(name) %}
+<span class="icon" style="--icon: url('{{ url_for('static', filename='icons/' ~ name ~ '.svg') }}')" aria-hidden="true"></span>
+{% endmacro %}

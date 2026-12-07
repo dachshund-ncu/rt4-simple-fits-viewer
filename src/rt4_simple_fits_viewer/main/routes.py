@@ -3,12 +3,20 @@
 from importlib.resources import files
 from secrets import compare_digest, token_hex
 
-from flask import Blueprint, current_app, redirect, render_template, request, send_file, session, url_for
+from flask import Blueprint, current_app, jsonify, redirect, render_template, request, send_file, session, url_for
 from werkzeug.exceptions import RequestEntityTooLarge
 
 from ..datasets import ViewerError, load_dataset
 
 bp = Blueprint("main", __name__)
+BRAND = {
+    "name": "RT4SV++",
+    "description": "RT4 Spectra Visualizer",
+    "institution": "NCU",
+    "university": "Nicolaus Copernicus University",
+    "department": "Institute of Astronomy",
+    "icon": "icons/deathstaradder.svg",
+}
 
 
 def current_revision():
@@ -46,7 +54,7 @@ def render_view(revision=None, message=None, status=200):
     if revision:
         dataset_url = url_for("api.dataset", dataset_id=revision.dataset.id, revision=revision.revision)
     return render_template(
-        "index.html", dataset_url=dataset_url,
+        "index.html", brand=BRAND, dataset_url=dataset_url,
         revision=revision.revision if revision else "",
         csrf=session.get("csrf", ""), message=message,
     ), status
@@ -85,6 +93,12 @@ def index():
     return render_view(current_revision())
 
 
+def upload_error(message, status):
+    if request.accept_mimetypes.best_match(["text/html", "application/json"]) == "application/json":
+        return jsonify(error={"message": message}), status
+    return render_view(current_revision(), message, status)
+
+
 @bp.post("/load_fits_file")
 def load_fits_file():
     try:
@@ -92,7 +106,9 @@ def load_fits_file():
         uploads = [file for file in request.files.getlist("fits_spectral_file") if file.filename]
         replace_revision(expected, admit(uploads))
     except ViewerError as exc:
-        return render_view(current_revision(), str(exc), exc.status)
+        return upload_error(str(exc), exc.status)
+    if request.accept_mimetypes.best_match(["text/html", "application/json"]) == "application/json":
+        return jsonify(location=url_for("main.index"))
     return redirect(url_for("main.index"), code=303)
 
 
@@ -107,7 +123,7 @@ def close_dataset():
 
 @bp.app_errorhandler(RequestEntityTooLarge)
 def request_limit(_error):
-    return render_view(current_revision(), "The upload exceeds the request limit. Choose fewer or smaller FITS files.", 413)
+    return upload_error("The upload exceeds the request limit. Choose fewer or smaller FITS files.", 413)
 
 
 @bp.get("/assets/plotly-6.9.0.js")

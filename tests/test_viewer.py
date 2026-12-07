@@ -58,11 +58,15 @@ def test_empty_startup_and_local_assets(app):
     assert client.get("/", headers={"Host": "unexpected.example"}).status_code == 400
     cookie = response.headers["Set-Cookie"]
     assert "HttpOnly" in cookie and "SameSite=Strict" in cookie
-    assert client.get("/static/scripts/bootstrap.bundle.min.js").status_code == 200
+    stylesheet = client.get("/static/css/viewer.css")
+    assert stylesheet.status_code == 200 and b"tailwindcss v4.1.18" in stylesheet.data
+    assert client.get("/static/scripts/bootstrap.bundle.min.js").status_code == 404
     plotly = client.get("/assets/plotly-6.9.0.js")
     assert plotly.status_code == 200
     assert b"plotly.js v" in plotly.data[:200]
     assert b"cdn.plot.ly" not in response.data
+    assert b"data-max-files" not in response.data
+    assert b"data-max-bytes" not in response.data
     assert "barycorrpy" not in sys.modules
 
 
@@ -153,12 +157,42 @@ def test_failed_replacement_preserves_old_data_and_cleans_scratch(app, tmp_path,
     ({"FITS_MAX_BYTES": 1024}, 1),
     ({"FITS_MAX_SAMPLES": 100}, 1),
     ({"MAX_CONTENT_LENGTH": 1024}, 1),
+    ({"MAX_FORM_MEMORY_SIZE": 1024}, 1),
+    ({"MAX_FORM_PARTS": 2}, 1),
 ])
 def test_load_limits(config, inputs):
     app = create_app(config={"TESTING": True, **config})
     client = app.test_client()
     assert upload(client, *SAMPLES[:inputs]).status_code == 413
     assert not dataset_url(client)
+
+
+def test_large_local_upload(app, tmp_path):
+    client = app.test_client()
+    payload = SAMPLES[0].read_bytes()
+    paths = [tmp_path / f"observation-{index:04}.fits" for index in range(1025)]
+    for path in paths:
+        path.write_bytes(payload)
+
+    assert upload(client, *paths).status_code == 303
+    url = dataset_url(client)
+    observations = client.get(url).json["observations"]
+    assert [item["filename"] for item in observations] == [path.name for path in paths]
+    assert len({item["id"] for item in observations}) == len(paths)
+    assert client.get(observations[-1]["spectrum_url"]).status_code == 200
+    assert mutation(client, "/close_dataset").status_code == 303
+    assert client.get(url).status_code == 404
+
+
+def test_local_workspace_does_not_expire(app, monkeypatch):
+    now = 100
+    monkeypatch.setattr(workspaces, "monotonic", lambda: now)
+    client = app.test_client()
+    assert upload(client, SAMPLES[0]).status_code == 303
+    url = dataset_url(client)
+    now += 86_400
+    assert dataset_url(client) == url
+    assert client.get(url).status_code == 200
 
 
 def test_capacity_and_lazy_expiration(monkeypatch):
@@ -176,7 +210,6 @@ def test_capacity_and_lazy_expiration(monkeypatch):
 
 @pytest.mark.parametrize(("cards", "code"), [
     ({"DOPP_VTO": 2.0}, "incompatible_grid"),
-    ({"OBJECT": "another-source"}, "source_mismatch"),
     ({"MOLECULE": "another-transition"}, "transition_mismatch"),
     ({"BUNIT": "Jy"}, "unit_mismatch"),
 ])
@@ -209,6 +242,31 @@ def test_validation_and_duplicate_epochs(app, tmp_path):
     assert client.get(url + "/observations/unknown").status_code == 404
 
 
+def test_joint_plots_accept_different_object_labels(app, tmp_path):
+    client = app.test_client()
+    alias = amended(tmp_path, OBJECT="historical alias")
+    assert upload(client, SAMPLES[0], alias).status_code == 303
+    dataset = client.get(dataset_url(client)).json
+    original = FitsSpectrum(str(SAMPLES[0]))
+    observations = dataset["observations"]
+    expected_labels = [original.sourcename, "historical alias"]
+    assert [item["source"] for item in observations] == expected_labels
+    assert [
+        client.get(item["spectrum_url"]).json["metadata"]["Source name"] for item in observations
+    ] == expected_labels
+
+    matrix_response = client.get(dataset["dynamic_url"])
+    velocity = original.velocity_table[1024]
+    light_response = client.get(dataset["light_curve_url"], query_string={"velocity": velocity})
+    for response in (matrix_response, light_response):
+        assert response.status_code == 200
+        assert response.json["observation_ids"] == [item["id"] for item in observations]
+        assert any("FITS OBJECT labels differ" in warning for warning in response.json["warnings"])
+    assert matrix_response.json["velocity"] == original.velocity_table.tolist()
+    assert matrix_response.json["amplitude"] == [[value, value] for value in original.i_tab.tolist()]
+    assert light_response.json["amplitude"]["I"] == [original.i_tab[1024]] * 2
+
+
 def test_metadata_is_data_and_form_errors_are_escaped(app, tmp_path):
     client = app.test_client()
     text = "<b>source</b>"
@@ -219,3 +277,24 @@ def test_metadata_is_data_and_form_errors_are_escaped(app, tmp_path):
     error = mutation(client, "/load_fits_file", [("<broken>.fits", b"bad")])
     assert b"<broken>" not in error.data
     assert b"&lt;" in error.data
+
+
+def test_upload_json_preserves_revision_on_failure(app):
+    client = app.test_client()
+    client.get("/")
+    with client.session_transaction() as session:
+        csrf = session["csrf"]
+    headers = {"Accept": "application/json"}
+    response = client.post("/load_fits_file", headers=headers, data={
+        "csrf": csrf, "revision": "",
+        "fits_spectral_file": (BytesIO(SAMPLES[0].read_bytes()), SAMPLES[0].name),
+    })
+    assert response.status_code == 200 and response.json == {"location": "/"}
+    url = dataset_url(client)
+    revision = url.rsplit("/", 1)[-1]
+    response = client.post("/load_fits_file", headers=headers, data={
+        "csrf": csrf, "revision": revision,
+        "fits_spectral_file": (BytesIO(b"bad"), "invalid.fits"),
+    })
+    assert response.status_code == 422 and "invalid.fits" in response.json["error"]["message"]
+    assert dataset_url(client) == url

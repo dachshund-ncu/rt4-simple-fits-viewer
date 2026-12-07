@@ -1,20 +1,19 @@
 <!DOCTYPE html>
-<html lang="en" data-bs-theme="dark">
+<html lang="en" data-theme="dark">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>RT4 simple FITS viewer</title>
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/bootstrap.min.css') }}">
+    <title>{{ brand.name }}</title>
+    <script src="{{ url_for('static', filename='scripts/theme.js') }}"></script>
     <link rel="stylesheet" href="{{ url_for('static', filename='css/viewer.css') }}">
-    <script defer src="{{ url_for('static', filename='scripts/bootstrap.bundle.min.js') }}"></script>
+    <link rel="icon" href="{{ url_for('static', filename=brand.icon) }}" type="image/svg+xml">
     {% if dataset_url %}
         <script defer src="{{ url_for('main.plotly') }}"></script>
+        <script defer src="{{ url_for('static', filename='scripts/viewer.js') }}"></script>
     {% endif %}
-    <script defer src="{{ url_for('static', filename='scripts/viewer.js') }}"></script>
+    <script defer src="{{ url_for('static', filename='scripts/loading.js') }}"></script>
 </head>
-<body class="bg-body-tertiary">
-    <main class="container-fluid p-3">
-        {% block content %}{% endblock %}
-    </main>
+<body>
+    {% block content %}{% endblock %}
 </body>
 </html>

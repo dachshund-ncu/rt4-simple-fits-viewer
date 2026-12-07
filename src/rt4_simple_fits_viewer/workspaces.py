@@ -20,6 +20,8 @@ class Workspaces:
         self._entries = {}
 
     def _expire(self, now, ttl):
+        if ttl is None:
+            return
         for owner, (_, touched) in list(self._entries.items()):
             if now - touched >= ttl:
                 del self._entries[owner]

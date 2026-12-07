@@ -61,7 +61,12 @@ def main():
     if fits_paths:
         print(f"Loaded {len(fits_paths)} fits files")
 
-    serve(app=app, host=args.host, port=args.port, max_request_body_size=app.config["MAX_CONTENT_LENGTH"])
+    max_body_size = app.config["MAX_CONTENT_LENGTH"]
+    if max_body_size is None:
+        # Waitress requires an integer and rejects sizes at or above it.
+        # Allow every body size representable by a signed 64-bit file offset.
+        max_body_size = 2 ** 63
+    serve(app=app, host=args.host, port=args.port, max_request_body_size=max_body_size)
 
 
 if __name__ == "__main__":

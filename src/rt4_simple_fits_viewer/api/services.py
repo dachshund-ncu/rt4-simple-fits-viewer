@@ -49,14 +49,17 @@ def spectrum_data(dataset, observation_id):
 
 def series(dataset):
     cube = dataset.cube()
-    if len({s.sourcename.strip().casefold() for s in cube.spectra}) != 1:
-        raise ViewerError("source_mismatch", "Select observations with the same FITS source name for joint analysis.")
     if len({s.get_header_data()["Molecule"].strip().casefold() for s in cube.spectra}) != 1:
         raise ViewerError("transition_mismatch", "Select observations from the same spectral transition for joint analysis.")
     declared = {units(s) for s in cube.spectra}
     if len(declared) != 1 or any(len(group) > 1 for group in declared):
         raise ViewerError("unit_mismatch", "Joint analysis requires consistent FITS amplitude-unit declarations.")
-    return cube, ["FITS amplitude units are undeclared for this series."] if not next(iter(declared)) else []
+    warnings = []
+    if len({s.sourcename for s in cube.spectra}) > 1:
+        warnings.append("FITS OBJECT labels differ across observations. Physical source identity is unverified.")
+    if not next(iter(declared)):
+        warnings.append("FITS amplitude units are undeclared for this series.")
+    return cube, warnings
 
 
 def shared_result(dataset, cube, warnings):
