@@ -1,0 +1,11 @@
+main { max-width: 95vw; }
+#file-selector-list { max-height: 180px; }
+#header-table-container { min-height: 220px; max-height: 245px; overflow-y: auto; }
+#active-filename-badge { max-width: 60%; }
+.scientific-plot { width: 100%; height: 330px; }
+.dynamic-plot { height: 720px; }
+.plot-status:empty { display: none; }
+
+@media (max-width: 991px) {
+    .dynamic-plot { height: 450px; }
+}

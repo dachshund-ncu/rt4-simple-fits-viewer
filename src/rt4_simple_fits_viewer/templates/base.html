@@ -3,15 +3,18 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>{% block title %} RT4 simple fits viewer {% endblock %}</title>
-    <link rel="stylesheet" type="text/css" href="{{ url_for('main.static', filename='css/bootstrap.min.css') }}">
+    <title>RT4 simple FITS viewer</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/bootstrap.min.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/viewer.css') }}">
+    <script defer src="{{ url_for('static', filename='scripts/bootstrap.bundle.min.js') }}"></script>
+    {% if dataset_url %}
+        <script defer src="{{ url_for('main.plotly') }}"></script>
+    {% endif %}
+    <script defer src="{{ url_for('static', filename='scripts/viewer.js') }}"></script>
 </head>
 <body class="bg-body-tertiary">
-
-    <main class="container py-5">
+    <main class="container-fluid p-3">
         {% block content %}{% endblock %}
     </main>
-
-    <script src="{{ url_for('main.static', filename='js/bootstrap.bundle.min.js') }}"></script>
 </body>
 </html>

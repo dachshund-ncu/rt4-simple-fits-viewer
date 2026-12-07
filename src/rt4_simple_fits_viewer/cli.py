@@ -47,8 +47,12 @@ def main():
     if args.fits_files and not fits_paths:
         print(" Warning: did not find any FITS files")
 
-    app = create_app(initial_fits=fits_paths)
-    url = f"http://{args.host}:{args.port}"
+    browser_host = f"[{args.host}]" if ":" in args.host else args.host
+    if args.host in ("0.0.0.0", "::"):
+        browser_host = "localhost"
+    trusted_hosts = ["localhost", "127.0.0.1", "[::1]", browser_host]
+    app = create_app(initial_fits=fits_paths, config={"TRUSTED_HOSTS": trusted_hosts})
+    url = f"http://{browser_host}:{args.port}"
 
     if not args.no_browser:
         Timer(1.0, lambda: webbrowser.open(url)).start()
@@ -57,7 +61,7 @@ def main():
     if fits_paths:
         print(f"Loaded {len(fits_paths)} fits files")
 
-    serve(app=app, host=args.host, port=args.port)
+    serve(app=app, host=args.host, port=args.port, max_request_body_size=app.config["MAX_CONTENT_LENGTH"])
 
 
 if __name__ == "__main__":

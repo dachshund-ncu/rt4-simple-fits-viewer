@@ -1,36 +1,43 @@
-# NCU RT4 simple spectrum viewer 
-## Overview
-This is very basic and simplistic spectrum viewer for Nicolaus Copernicus university 32-meter radio telescope. It utilizes browser window to display data, loaded from .fits file.
+# NCU RT4 simple spectrum viewer
 
-## Requirements
-- gfortran - FITSIO requires it for building
-- linux operating system (does not work under windows due to FITSIO build requirements)
-- web browser
-- python 3.11 or newer
+A local browser viewer for reduced FITS observations from the Nicolaus Copernicus University 32-meter radio telescope.
 
-## How to install?
-### Via [UV](https://docs.astral.sh/uv/)...
-in repository main directory
-```bash
-uv sync
-uv tool install .
-```
-### ... or via PIP
-```bash
-python3 -m pip install .
+## Install
+
+Use Python 3.11 or newer and Git. The scientific dependency and its astronomy dependency are pinned to specific Git revisions. The initial install needs access to those revisions and the Python package artifacts. Once installed, the viewer can load FITS files and display plots offline.
+
+With uv:
+
+```sh
+uv sync --locked
+uv run rt4fv
 ```
 
-## Usage
-Write anywhere in the terminal window
+With pip in a virtual environment:
 
-```bash
-rt4fv fits_file.fits
-```
-or 
-```bash
+```sh
+python -m pip install .
 rt4fv
 ```
 
-in both cases, browser window with UI will open:
+## Load and explore spectra
 
-![UI of the app](img/ui_web.png)
+Start with `rt4fv` and choose one or more reduced RT4 FITS files, or launch with local files already selected:
+
+```sh
+rt4fv 'sample_data/*.fits'
+```
+
+The server listens on `127.0.0.1:5000` by default. Use `--port` to select another port or `--no-browser` to open the viewer manually.
+
+Select an observation from the file list, dynamic spectrum, or light curve. Clicking the dynamic or single spectrum selects a velocity for the light curve. The curve displays the nearest sampled channel and SALSA's full-spectrum RMS. Zooming the dynamic spectrum also updates the visible range of the corresponding companion plot.
+
+Use **Replace Dataset** to load a different series. If any file fails validation, the active dataset stays open. Use **Close Dataset** to release it immediately. Datasets belong to the current browser session and are held in memory while the server is running.
+
+See the [Phase 1A implementation record](docs/architecture_audit.md#phase-1a-implementation) for API routes, scientific policies, limits and verification.
+
+## Tests
+
+```sh
+uv run --locked python -m pytest -q
+```
