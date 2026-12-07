@@ -75,16 +75,28 @@
                     <p id="dynamic-status" class="plot-status" role="status">Loading dynamic spectrum…</p>
                     <div id="dynamic-spectrum-chart" class="scientific-plot" hidden></div>
                 </section>
-                <section class="plot-panel" data-panel="spectrum">
+                <section class="plot-panel" data-panel="spectrum-preview">
                     <h2 class="section-bar">Single Spectrum</h2>
                     <p id="spectrum-status" class="plot-status" role="status">Loading spectrum…</p>
                     <div id="spectrum-chart" class="scientific-plot" hidden></div>
                 </section>
-                <section class="plot-panel" data-panel="light">
+                <section class="plot-panel" data-panel="light-preview">
                     <h2 class="section-bar">Light Curve</h2>
                     <p id="light-status" class="plot-status" role="status">Loading light curve…</p>
                     <div id="light-curve-chart" class="scientific-plot" hidden></div>
                 </section>
+                {% for key, title in [('spectrum', 'Single Spectrum'), ('light', 'Light Curve')] %}
+                <section class="plot-panel" data-panel="{{ key }}">
+                    <h2 class="section-bar">{{ title }} View</h2>
+                    <div class="toolbar flex flex-wrap items-center gap-2" id="{{ key }}-workspace-tools">
+                        <button class="control" type="button" data-remove disabled>Remove Last</button>
+                        <button class="control" type="button" data-clear disabled>Clear</button>
+                        <label><input type="checkbox" data-legend checked disabled> Show legend</label>
+                        <span class="muted" data-count role="status">No curves added</span>
+                    </div>
+                    <div id="{{ key }}-workspace-chart" class="scientific-plot"></div>
+                </section>
+                {% endfor %}
                 <section class="plot-panel" data-panel="properties">
                     <h2 class="section-bar">Observation Properties</h2>
                     <div id="header-table-container">
@@ -97,7 +109,12 @@
     <footer class="status-bar flex flex-wrap items-center gap-x-4 gap-y-1">
         <span id="observation-readout" role="status">No observation selected</span>
         <span id="channel-readout" role="status">No channel selected</span>
+        <span id="workspace-action" role="status"></span>
     </footer>
+    <div id="dynamic-menu" aria-label="Dynamic spectrum actions" hidden>
+        <button type="button" data-add="spectrum">Add to Single Spectrum View</button>
+        <button type="button" data-add="light">Add to Light Curve View</button>
+    </div>
     {% endif %}
 </main>
 {% endblock %}

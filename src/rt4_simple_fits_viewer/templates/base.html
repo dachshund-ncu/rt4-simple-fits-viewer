@@ -9,6 +9,7 @@
     <link rel="icon" href="{{ url_for('static', filename=brand.icon) }}" type="image/svg+xml">
     {% if dataset_url %}
         <script defer src="{{ url_for('main.plotly') }}"></script>
+        <script defer src="{{ url_for('static', filename='scripts/heatmap.js') }}"></script>
         <script defer src="{{ url_for('static', filename='scripts/viewer.js') }}"></script>
     {% endif %}
     <script defer src="{{ url_for('static', filename='scripts/loading.js') }}"></script>

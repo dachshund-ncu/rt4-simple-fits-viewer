@@ -181,7 +181,7 @@
   .plot-grid[data-view="dynamic"] { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); grid-template-rows: repeat(2, minmax(0, 1fr)); }
   .plot-grid[data-view="dynamic"] [data-panel="dynamic"] { grid-row: span 2; }
   .plot-panel { min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--surface); }
-  .plot-grid[data-view="dynamic"] [data-panel="properties"],
+  .plot-grid[data-view="dynamic"] :is([data-panel="properties"], [data-panel="spectrum"], [data-panel="light"]),
   .plot-grid:not([data-view="dynamic"]) .plot-panel:not([data-active]) { display: none; }
   .plot-status { color: var(--muted); padding: 3px 9px 0; font-size: 12px; }
   .plot-status:empty { display: none; }
@@ -189,6 +189,19 @@
   .scientific-plot { flex: 1; width: 100%; min-height: 0; }
   .scientific-plot .modebar-btn path { fill: var(--muted); }
   .scientific-plot .modebar-btn:is(.active, :hover) path { fill: var(--foreground); }
+  #dynamic-menu {
+    position: fixed;
+    z-index: 20;
+    max-width: calc(100vw - 8px);
+    padding: 3px;
+    background: var(--panel);
+    border: 1px solid var(--outline);
+    box-shadow: 0 3px 12px #0005;
+    border-radius: 4px;
+  }
+  #dynamic-menu button { display: block; width: 100%; padding: 5px 9px; text-align: left; }
+  #dynamic-menu button:is(:hover, :focus-visible) { background: var(--selected); }
+  .scientific-plot .shapelayer { pointer-events: none; }
   #header-table-container { overflow-y: auto; }
   #header-table-container table { width: 100%; text-align: left; }
   #header-table-container :is(th, td) { width: 50%; padding: 5px 11px; vertical-align: top; overflow-wrap: anywhere; }
