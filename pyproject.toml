@@ -1,13 +1,13 @@
 [project]
 name = "rt4-simple-fits-viewer"
-version = "0.1.3"
+version = "0.1.4"
 description = "Simple FITS spectrum viewer for NCU RT4 radio telescope observations"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
     "flask>=3.1",
     "fitsio>=1.3",
-    "plotly==6.9.0",
+    "numpy>=2.0",
     "psutil>=6.0",
     "ncu-salsa-rt4 @ git+https://github.com/dachshund-ncu/ncu-salsa-rt4.git@4be8bd2bdfc1f549493a51cc616b4959abb8ff22",
     "waitress"

@@ -1,6 +1,6 @@
 "use strict";
 
-function bindDownloads(selectionFor) {
+function bindDownloads(selectionFor, signal) {
     const dialog = document.getElementById("export-dialog");
     const form = document.getElementById("export-form");
     const error = document.getElementById("export-error");
@@ -15,10 +15,10 @@ function bindDownloads(selectionFor) {
         document.getElementById("export-iso").hidden = !selection.light;
         error.textContent = "";
         dialog.showModal();
-    }));
-    format.addEventListener("change", () => { separator.disabled = format.value !== "csv"; });
-    document.getElementById("cancel-export").addEventListener("click", () => dialog.close());
-    dialog.addEventListener("close", () => request?.abort());
+    }, {signal}));
+    format.addEventListener("change", () => { separator.disabled = format.value !== "csv"; }, {signal});
+    document.getElementById("cancel-export").addEventListener("click", () => dialog.close(), {signal});
+    dialog.addEventListener("close", () => request?.abort(), {signal});
 
     form.addEventListener("submit", async event => {
         event.preventDefault();
@@ -35,7 +35,7 @@ function bindDownloads(selectionFor) {
                     format: format.value, separator: separator.value,
                     include_iso: selection.light && iso.checked, selection: selection.values,
                 }),
-                signal: controller.signal,
+                signal: AbortSignal.any([signal, controller.signal]),
             });
             if (!response.ok) throw new Error((await response.json()).error.message);
             const disposition = response.headers.get("Content-Disposition") || "";
@@ -43,6 +43,7 @@ function bindDownloads(selectionFor) {
             const plain = /filename="((?:[^"\\]|\\.)*)"|filename=([^;]+)/i.exec(disposition);
             const name = utf8 ? decodeURIComponent(utf8[1]) : (plain?.[1]?.replace(/\\(.)/g, "$1") ?? plain?.[2]);
             const blob = await response.blob();
+            if (signal.aborted || controller.signal.aborted) return;
             const link = document.createElement("a");
             const url = URL.createObjectURL(blob);
             link.href = url;
@@ -51,10 +52,10 @@ function bindDownloads(selectionFor) {
             setTimeout(() => URL.revokeObjectURL(url), 1000);
             dialog.close();
         } catch (failure) {
-            if (!controller.signal.aborted) error.textContent = failure.message;
+            if (!signal.aborted && !controller.signal.aborted) error.textContent = failure.message;
         } finally {
             submit.disabled = false;
             request = null;
         }
-    });
+    }, {signal});
 }

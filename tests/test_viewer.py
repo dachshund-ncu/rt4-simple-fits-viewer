@@ -1,4 +1,5 @@
 from csv import reader
+from hashlib import sha256
 from io import BytesIO, StringIO
 from pathlib import Path
 import re
@@ -12,6 +13,7 @@ import pytest
 
 from rt4_simple_fits_viewer import create_app
 from rt4_simple_fits_viewer import workspaces
+from science_response import read_science
 
 
 SAMPLES = sorted((Path(__file__).resolve().parents[1] / "sample_data").glob("*.fits"))
@@ -63,9 +65,9 @@ def test_empty_startup_and_local_assets(app):
     stylesheet = client.get("/static/css/viewer.css")
     assert stylesheet.status_code == 200 and b"tailwindcss v4.1.18" in stylesheet.data
     assert client.get("/static/scripts/bootstrap.bundle.min.js").status_code == 404
-    plotly = client.get("/assets/plotly-6.9.0.js")
-    assert plotly.status_code == 200
-    assert b"plotly.js v" in plotly.data[:200]
+    assert client.get("/assets/plotly-6.9.0.js").status_code == 404
+    for asset in ("science_arrays", "plot_frame", "plot_geometry", "heatmap_gl", "dynamic_plot", "line_plot"):
+        assert client.get(f"/static/scripts/{asset}.js").status_code == 200
     assert b"cdn.plot.ly" not in response.data
     assert b"data-max-files" not in response.data
     assert b"data-max-bytes" not in response.data
@@ -89,7 +91,7 @@ def test_science_matches_salsa_and_uses_explicit_units(app):
     assert upload(client, *SAMPLES).status_code == 303
     url = dataset_url(client)
     dataset = client.get(url).json
-    first = client.get(dataset["observations"][0]["spectrum_url"]).json
+    first = read_science(client, dataset["observations"][0]["spectrum_url"])
     expected = FitsSpectrum(str(SAMPLES[0]))
     assert first["dataset_id"] == dataset["dataset_id"]
     assert first["revision"] == dataset["revision"]
@@ -98,7 +100,7 @@ def test_science_matches_salsa_and_uses_explicit_units(app):
     assert first["amplitude_unit"] == {"unit": None, "declared": []}
     assert first["warnings"]
 
-    matrix = client.get(dataset["dynamic_url"], query_string={"pol": "V"}).json
+    matrix = read_science(client, dataset["dynamic_url"], query_string={"pol": "V"})
     assert matrix["dimensions"] == ["velocity", "observation"]
     assert matrix["observation_ids"] == [item["id"] for item in dataset["observations"]]
     assert [row[0] for row in matrix["amplitude"]] == expected.v_tab.tolist()
@@ -107,7 +109,7 @@ def test_science_matches_salsa_and_uses_explicit_units(app):
 
     index = 537
     velocity = first["velocity"][index]
-    light = client.get(dataset["light_curve_url"], query_string={"velocity": velocity}).json
+    light = read_science(client, dataset["light_curve_url"], query_string={"velocity": velocity})
     assert light["selected_velocity"] == velocity
     assert light["channel"] == index + 1
     assert light["amplitude"]["V"] == matrix["amplitude"][index]
@@ -123,7 +125,7 @@ def test_desktop_export_tables_keep_salsa_samples(app):
     assert upload(client, *SAMPLES).status_code == 303
     dataset = client.get(dataset_url(client)).json
     item = dataset["observations"][1]
-    science = client.get(item["spectrum_url"]).json
+    science = read_science(client, item["spectrum_url"])
     channel = 1246
 
     def download(kind, selection, extension, **options):
@@ -166,7 +168,7 @@ def test_desktop_export_tables_keep_salsa_samples(app):
     assert download("light", [channel], "txt").get_data(as_text=True).splitlines()[2] == (
         f'# velocity range: {science["velocity"][channel - 1]:.6g} to {science["velocity"][channel - 1]:.6g} km/s'
     )
-    matrix = client.get(dataset["dynamic_url"]).json
+    matrix = read_science(client, dataset["dynamic_url"])
     assert f'{matrix["color_rms"][1]:.7f}' == row[3]
 
 
@@ -204,6 +206,48 @@ def test_export_collections_validate_revision_and_selection(app, tmp_path):
     new_dataset = client.get(dataset_url(client)).json
     result = client.post(new_dataset["export_urls"]["light"], json={"format": "txt", "selection": [1]})
     assert result.status_code == 422 and result.json["error"]["code"] == "incompatible_grid"
+
+
+def test_exports_match_phase_1e_bytes(app):
+    client = app.test_client()
+    assert upload(client, *SAMPLES).status_code == 303
+    dataset = client.get(dataset_url(client)).json
+    first, second = [item["id"] for item in dataset["observations"][:2]]
+    light_csv = "531b004c69fdb7594b01b06bd2ae170e76d893f7f8ba23252c4ad72f2429c157"
+    cases = (
+        ("spectrum-preview", [second], "txt", {}, "cepa_averaged_over_time_from_2_to_2.txt", {
+            "cepa_averaged_over_time_from_2_to_2.txt": "f43b0ea502564921eaa8acde6aa9782cb5d325100eb6b3b995e7f6398db544fc",
+        }),
+        ("spectrum", [second], "csv", {"separator": ";"}, "cepa_5934189_AVR_ascii.csv", {
+            "cepa_5934189_AVR_ascii.csv": "88b77a145524cdea835a3b3ee66dc06b849e0b6d1090e8cce35718ef590fe1bc",
+        }),
+        ("light", [1246], "txt", {}, "cepa_lc_over_channel_1246.txt", {
+            "cepa_lc_over_channel_1246.txt": "53555fe4611bb4678bb077d989e52e3fe05b3d28c2f624f8e1fe06d09868caa9",
+        }),
+        ("light", [1246], "csv", {"include_iso": True}, "cepa_lc_over_channel_1246.csv", {
+            "cepa_lc_over_channel_1246.csv": light_csv,
+        }),
+        ("light", [1246, 1247], "csv", {"include_iso": True}, "light-curves.zip", {
+            "cepa_lc_over_channel_1246.csv": light_csv,
+            "cepa_lc_over_channel_1247.csv": "94785a9248d6e4d2d65e05c816f7e552f9e0560db14807bb504c7dbe00b7ad45",
+        }),
+        ("spectrum", [first, second], "csv", {}, "spectra.zip", {
+            "cepa_58739554_AVR_ascii.csv": "64159fe83debc1447eba95aa8bf15d0fdddbb06528b2379796918c0428fcf5c5",
+            "cepa_5934189_AVR_ascii.csv": "18a45129537ef111416a17af44404e8e0845498481ebf2dda580b2895613e59b",
+        }),
+    )
+    for kind, selection, extension, options, filename, digests in cases:
+        with client.post(dataset["export_urls"][kind],
+                         json=dict(selection=selection, format=extension, **options)) as response:
+            assert response.status_code == 200
+            assert response.headers["Content-Disposition"] == f"attachment; filename={filename}"
+            if filename.endswith(".zip"):
+                with ZipFile(BytesIO(response.data)) as archive:
+                    assert archive.namelist() == list(digests)
+                    for name, digest in digests.items():
+                        assert sha256(archive.read(name)).hexdigest() == digest
+            else:
+                assert sha256(response.data).hexdigest() == digests[filename]
 
 
 def test_independent_clients_replace_close_and_reject_stale_mutations(app):
@@ -325,7 +369,7 @@ def test_validation_and_duplicate_epochs(app, tmp_path):
     assert upload(client, SAMPLES[0], amended(tmp_path)).status_code == 303
     url = dataset_url(client)
     manifest = client.get(url).json
-    matrix = client.get(manifest["dynamic_url"]).json
+    matrix = read_science(client, manifest["dynamic_url"])
     assert matrix["mjd"][0] == matrix["mjd"][1]
     assert matrix["observation_ids"][0] != matrix["observation_ids"][1]
     assert client.get(manifest["dynamic_url"] + "?pol=bad").status_code == 400
@@ -345,19 +389,18 @@ def test_joint_plots_accept_different_object_labels(app, tmp_path):
     expected_labels = [original.sourcename, "historical alias"]
     assert [item["source"] for item in observations] == expected_labels
     assert [
-        client.get(item["spectrum_url"]).json["metadata"]["Source name"] for item in observations
+        read_science(client, item["spectrum_url"])["metadata"]["Source name"] for item in observations
     ] == expected_labels
 
-    matrix_response = client.get(dataset["dynamic_url"])
+    matrix = read_science(client, dataset["dynamic_url"])
     velocity = original.velocity_table[1024]
-    light_response = client.get(dataset["light_curve_url"], query_string={"velocity": velocity})
-    for response in (matrix_response, light_response):
-        assert response.status_code == 200
-        assert response.json["observation_ids"] == [item["id"] for item in observations]
-        assert any("FITS OBJECT labels differ" in warning for warning in response.json["warnings"])
-    assert matrix_response.json["velocity"] == original.velocity_table.tolist()
-    assert matrix_response.json["amplitude"] == [[value, value] for value in original.i_tab.tolist()]
-    assert light_response.json["amplitude"]["I"] == [original.i_tab[1024]] * 2
+    light = read_science(client, dataset["light_curve_url"], query_string={"velocity": velocity})
+    for result in (matrix, light):
+        assert result["observation_ids"] == [item["id"] for item in observations]
+        assert any("FITS OBJECT labels differ" in warning for warning in result["warnings"])
+    assert matrix["velocity"] == original.velocity_table.tolist()
+    assert matrix["amplitude"] == [[value, value] for value in original.i_tab.tolist()]
+    assert light["amplitude"]["I"] == [original.i_tab[1024]] * 2
 
 
 def test_metadata_is_data_and_form_errors_are_escaped(app, tmp_path):
@@ -365,7 +408,7 @@ def test_metadata_is_data_and_form_errors_are_escaped(app, tmp_path):
     text = "<b>source</b>"
     assert upload(client, amended(tmp_path, OBJECT=text)).status_code == 303
     chart = client.get(dataset_url(client)).json["observations"][0]["spectrum_url"]
-    assert client.get(chart).json["metadata"]["Source name"] == text
+    assert read_science(client, chart)["metadata"]["Source name"] == text
     assert text.encode() not in client.get("/").data
     error = mutation(client, "/load_fits_file", [("<broken>.fits", b"bad")])
     assert b"<broken>" not in error.data

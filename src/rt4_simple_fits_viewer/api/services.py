@@ -3,6 +3,7 @@
 from math import isfinite
 
 from ncu_salsa_rt4 import SpectralGridError
+import numpy as np
 
 from ..datasets import ViewerError
 from .desktop import spectral_rms
@@ -11,10 +12,6 @@ POLARIZATIONS = ("I", "V", "LHC", "RHC")
 SAMPLE_ARRAYS = dict(zip(POLARIZATIONS, ("i_tab", "v_tab", "lhc_tab", "rhc_tab")))
 VELOCITY = {"unit": "km/s", "convention": "radio", "reference": "SALSA RT4 VSYS + DOPP_VTO"}
 TIME = {"format": "MJD", "scale": "UTC", "unit": "d"}
-
-
-def values(array):
-    return [float(value) if isfinite(value) else None for value in array]
 
 
 def observation(dataset, observation_id):
@@ -37,12 +34,11 @@ def unit_contract(spectrum):
 
 def spectrum_data(dataset, observation_id):
     spectrum = dataset.spectrum(observation_id)
-    frame = spectrum.get_dataframe()
     return {
         "observation": observation(dataset, observation_id),
         "metadata": spectrum.get_header_data(),
-        "velocity": values(frame["Velocity"]),
-        "amplitude": {pol: values(frame[pol]) for pol in POLARIZATIONS},
+        "velocity": spectrum.velocity_table,
+        "amplitude": {pol: getattr(spectrum, SAMPLE_ARRAYS[pol]) for pol in POLARIZATIONS},
         "amplitude_unit": unit_contract(spectrum),
         "warnings": ["FITS amplitude units are undeclared."] if not units(spectrum) else [],
         "axes": {"velocity": VELOCITY},
@@ -64,12 +60,12 @@ def series(dataset):
     return cube, warnings
 
 
-def shared_result(dataset, cube, warnings):
+def shared_result(dataset, cube, warnings, mjd):
     return {
         "axes": {"velocity": VELOCITY, "time": TIME},
         "amplitude_unit": unit_contract(cube.spectra[0]),
         "observation_ids": list(dataset.observation_ids),
-        "mjd": values(cube.get_mjd_array()),
+        "mjd": mjd,
         "warnings": warnings,
     }
 
@@ -82,11 +78,17 @@ def matrix_data(dataset, polarization):
         matrix = cube.get2_ddata_array(pol=polarization)
     except SpectralGridError:
         raise ViewerError("incompatible_grid", "The FITS spectral grids differ. Open individual spectra or load a compatible series.") from None
+    field = SAMPLE_ARRAYS[polarization]
+    samples = [getattr(spectrum, field) for spectrum in cube.spectra]
+    # SALSA's matrix is Float64 even when every input contains Float32 values.
+    if all(array.dtype.kind == "f" and array.dtype.itemsize <= 4 for array in samples):
+        matrix = matrix.astype("<f4")
+    rms = np.fromiter((spectral_rms(array) for array in samples), dtype="<f8", count=len(samples))
     return {
-        **shared_result(dataset, cube, warnings),
-        "polarization": polarization, "velocity": values(cube.get_vel_array()),
-        "amplitude": [values(row) for row in matrix],
-        "color_rms": [spectral_rms(getattr(s, SAMPLE_ARRAYS[polarization])) for s in cube.spectra],
+        **shared_result(dataset, cube, warnings, cube.get_mjd_array()),
+        "polarization": polarization, "velocity": cube.get_vel_array(),
+        "amplitude": matrix,
+        "color_rms": rms,
         "color_rms_method": "RT4SV++ default RMS windows, full spectrum",
         "dimensions": ["velocity", "observation"],
     }
@@ -110,11 +112,11 @@ def light_curve_data(dataset, velocity):
     # SALSA returns the samples without reporting the nearest channel index.
     channel = int(abs(axis - velocity).argmin())
     return {
-        **shared_result(dataset, cube, warnings),
+        **shared_result(dataset, cube, warnings, frame["MJD"].to_numpy()),
         "requested_velocity": velocity,
         "selected_velocity": float(axis[channel]),
         "channel": channel + 1,
-        "amplitude": {pol: values(frame[pol]) for pol in POLARIZATIONS},
-        "rms": {pol: values(frame[f"{pol}_rms"]) for pol in POLARIZATIONS},
+        "amplitude": {pol: frame[pol].to_numpy() for pol in POLARIZATIONS},
+        "rms": {pol: frame[f"{pol}_rms"].to_numpy() for pol in POLARIZATIONS},
         "rms_method": "SALSA full-spectrum fixed edge windows",
     }

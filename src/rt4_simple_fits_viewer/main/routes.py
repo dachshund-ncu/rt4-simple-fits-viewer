@@ -1,9 +1,8 @@
 """Render the existing viewer and handle workspace mutations."""
 
-from importlib.resources import files
 from secrets import compare_digest, token_hex
 
-from flask import Blueprint, current_app, jsonify, redirect, render_template, request, send_file, session, url_for
+from flask import Blueprint, current_app, jsonify, redirect, render_template, request, session, url_for
 from werkzeug.exceptions import RequestEntityTooLarge
 
 from ..datasets import STORAGE_FULL, ViewerError, load_dataset
@@ -72,8 +71,7 @@ def check_mutation():
 
 @bp.after_request
 def no_cache_view(response):
-    if request.endpoint != "main.plotly":
-        response.headers["Cache-Control"] = "no-store"
+    response.headers["Cache-Control"] = "no-store"
     return response
 
 
@@ -158,10 +156,3 @@ def close_dataset():
 @bp.app_errorhandler(RequestEntityTooLarge)
 def request_limit(_error):
     return upload_error("The upload exceeds the request limit. Choose fewer or smaller FITS files.", 413)
-
-
-@bp.get("/assets/plotly-6.9.0.js")
-def plotly():
-    # Keep the JS bundle paired with the exact installed Plotly distribution.
-    path = files("plotly").joinpath("package_data", "plotly.min.js")
-    return send_file(path, mimetype="text/javascript", max_age=31536000)

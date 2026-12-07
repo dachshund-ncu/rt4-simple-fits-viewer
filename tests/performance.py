@@ -15,6 +15,7 @@ import platform
 import re
 import shutil
 import socket
+from struct import unpack_from
 import subprocess
 import sys
 import tempfile
@@ -98,10 +99,28 @@ def configure_server(port, trace_path, budget):
     timed(routes, "load_dataset", "dataset_build")
     timed(routes, "replace_revision", "revision_mutation")
     timed(api, "matrix_data", "matrix_compute")
+    timed(api, "array_packet", "binary_prepare")
     timed(api, "spectrum_data", "spectrum_compute")
     timed(api, "light_curve_data", "light_compute")
     timed(api, "scientific_export", "export_generate")
     timed(api, "jsonify", "json_serialize")
+    admission = app.extensions["resources"]
+    original_begin = admission.begin
+
+    def begin(operation, **cost):
+        now = CLOCK()
+        try:
+            ticket = original_begin(operation, **cost)
+        except Exception:
+            record("admission", now, operation=operation, admitted=False, estimate=cost,
+                   workload=request.headers.get("X-RT4-Benchmark"))
+            raise
+        record("admission", now, operation=operation, admitted=True, estimate=cost,
+               reserved_memory=ticket.memory, reserved_temp=ticket.temp,
+               workload=request.headers.get("X-RT4-Benchmark"))
+        return ticket
+
+    admission.begin = begin
     original_decode = datasets.FitsSpectrum
 
     @wraps(original_decode)
@@ -165,13 +184,11 @@ def configure_server(port, trace_path, budget):
             markup = response.get_data(as_text=True)
             marker = '<script defer src="/static/scripts/viewer.js">'
             response.set_data(markup.replace(marker, '<script defer src="/__benchmark.js"></script>' + marker))
-        if request.endpoint == "static" and request.path.endswith("/color_scale.js"):
-            response.direct_passthrough = False
-            script = response.get_data(as_text=True)
-            replacements = [
+        scripts = {
+            "color_scale.js": [
                 ("        let noise = 0;", "        const rmsStart = performance.now();\n        let noise = 0;"),
-                ("        const samples = new Float64Array", "        record('normalization.rms', rmsStart);\n"
-                 "        const allocation = performance.now();\n        const samples = new Float64Array"),
+                ("        const capacity =", "        record('normalization.rms', rmsStart);\n"
+                 "        const allocation = performance.now();\n        const capacity ="),
                 ("        let size = 0;", "        record('normalization.allocate', allocation, samples.byteLength);\n"
                  "        const copy = performance.now();\n        let size = 0;"),
                 ("        if (!size) return null;", "        record('normalization.copy', copy, size);\n"
@@ -180,10 +197,33 @@ def configure_server(port, trace_path, budget):
                  "        const start = performance.now();\n"
                  "        const percentile = nth(samples, size, size - 1 - Math.floor(size / 1000));\n"
                  "        record('normalization.percentile', start, size);\n        return {noise, percentile};"),
-            ]
-            for before, after in replacements:
+            ],
+            "science_arrays.js": [
+                ("        if (!(buffer instanceof ArrayBuffer)", "        const decodeStart = performance.now();\n"
+                 "        if (!(buffer instanceof ArrayBuffer)"),
+                ("        for (const {Type, offset, length, group, pol} of plans) {",
+                 "        record('binary.directory', decodeStart, expected.kind);\n"
+                 "        const arraysStart = performance.now();\n"
+                 "        for (const {Type, offset, length, group, pol} of plans) {"),
+                ("        return {...data, dataset_id:",
+                 "        record('binary.typed_arrays', arraysStart, expected.kind);\n"
+                 "        return {...data, dataset_id:"),
+            ],
+            "heatmap_gl.js": [
+                ("        const uniforms = this.uniforms;", "        const shaderStart = performance.now();\n"
+                 "        const uniforms = this.uniforms;"),
+                ("        gl.uniform1i(uniforms.stops, color.palette.length);",
+                 "        gl.uniform1i(uniforms.stops, color.palette.length);\n"
+                 "        record('color.shader_state', shaderStart);"),
+            ],
+        }
+        name = request.path.rsplit("/", 1)[-1]
+        if request.endpoint == "static" and name in scripts:
+            response.direct_passthrough = False
+            script = response.get_data(as_text=True)
+            for before, after in scripts[name]:
                 if before not in script:
-                    raise RuntimeError("Update the normalization benchmark for this implementation")
+                    raise RuntimeError(f"Update benchmark instrumentation for {name}")
                 script = script.replace(before, after)
             response.set_data(script)
         return response
@@ -361,7 +401,12 @@ def backend(port, pid, paths, count):
     assert len(observations) == count
     spectrum_url = observations[0]["spectrum_url"]
     spectrum, result["spectrum"] = client.request(spectrum_url)
-    velocity = json.loads(spectrum)["velocity"][1245]
+    assert spectrum[:4] == b"RT4B"
+    end = 8 + unpack_from("<I", spectrum, 4)[0]
+    directory = json.loads(spectrum[8:end])
+    axis = next(item for item in directory["arrays"] if item["name"] == "velocity")
+    assert axis["dtype"] == "<f8" and axis["shape"][0] > 1245
+    velocity = unpack_from("<d", spectrum, (end + 7) // 8 * 8 + axis["offset"] + 1245 * 8)[0]
     _, result["light"] = client.request(manifest["light_curve_url"] + "?" + urlencode({"velocity": velocity}))
     tracked(result, "dynamic", pid, lambda: matrix(client, manifest))
     for label, kind, extension, ids in (
@@ -422,6 +467,7 @@ def main():
     parser.add_argument("--counts", type=int, nargs="+", default=COUNTS)
     parser.add_argument("--repeat", type=int, default=3)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--resume", action="store_true", help="Reuse completed cases in the output file")
     parser.add_argument("--browser", action="store_true")
     parser.add_argument("--concurrency-only", action="store_true", help="Run the independent-workspace cases only")
     parser.add_argument("--firefox", default="firefox")
@@ -439,16 +485,14 @@ def main():
 
 
 WORKSPACE_READY = """
-const map = document.querySelector('#dynamic-spectrum-chart');
-const image = map?.querySelector('.heatmaplayer image');
-return Boolean(map && !map.hidden && image?.getAttribute('href')?.startsWith('data:image') &&
-    Number(image.getAttribute('width')) > 0 && map.layout?.shapes?.length === 6 &&
-    map.data?.[0]?.x.length === arguments[0] && map.data[0].y.length === 2048 &&
-    document.querySelector('#spectrum-chart .scatterlayer .js-line')?.getAttribute('d')?.length > 20 &&
-    document.querySelector('#light-curve-chart .scatterlayer .point') &&
-    document.querySelector('#light-curve-chart .scatterlayer .errorbar'));
+const map = document.querySelector('#dynamic-spectrum-chart')?.scientificPlot;
+const spectrum = document.querySelector('#spectrum-chart')?.scientificPlot;
+const light = document.querySelector('#light-curve-chart')?.scientificPlot;
+return Boolean(map?.frame.rect && map.selectionGeometry() && map.x.length === arguments[0] &&
+    map.y.length === 2048 && rt4Benchmark.frames.get('dynamic-spectrum-chart')?.rendering &&
+    spectrum?.traces[0]?.connected && rt4Benchmark.frames.get('spectrum-chart')?.rendering &&
+    light?.traces[0]?.points && light.traces[0].error && rt4Benchmark.frames.get('light-curve-chart')?.rendering);
 """
-
 
 def firefox_run(port, server, paths, count, folder, executable):
     browser_port = free_port()
@@ -528,63 +572,60 @@ def browser_actions(browser, port, server, fox, paths, count):
     with sampling(server, fox) as browser_memory:
         try:
             upload_ready(paths, "select_upload_and_render")
-            # Leave enough time for trailing color updates and capture initial marks.
-            until("return window.rt4Benchmark?.timings.some(x => x.detail === 'dynamic-spectrum-chart' && x.name === 'plotly.react')",
+            until("return rt4Benchmark.timings.some(x => x.detail === 'dynamic-spectrum-chart' && x.name === 'heatmap.paint')",
                   "initial heatmap paint")
             action("polarization", lambda: change("#polarization", "V"), """
-                const p = document.querySelector('#dynamic-spectrum-chart');
-                return !p.hidden && p.querySelector('.heatmaplayer image') &&
-                    document.querySelector('#spectrum-chart .legendtext')?.textContent.endsWith('· V') &&
-                    !document.querySelector('#dynamic-status').textContent.includes('Loading') &&
-                    window.rt4Benchmark.timings.filter(x => x.name === 'plotly.react' && x.detail === p.id).length > 1;
+                return rt4Benchmark.frames.get('dynamic-spectrum-chart')?.polarization === 'V' &&
+                    rt4Benchmark.frames.get('spectrum-chart')?.name?.endsWith('· V') &&
+                    !document.querySelector('#dynamic-status').textContent.includes('Loading');
             """)
             for logarithmic in (True, False):
                 action("log" if logarithmic else "linear", lambda: change("#log-colors", logarithmic), """
-                    const plot = document.querySelector('#dynamic-spectrum-chart');
-                    return Boolean(plot.data?.[0]?.customdata) === """ + str(logarithmic).lower() + """
-                        && !!plot.querySelector('.heatmaplayer image') && !plot._replotting;
+                    return rt4Benchmark.frames.get('dynamic-spectrum-chart')?.log === """ + str(logarithmic).lower() + """;
                 """)
             action("palette", lambda: change("#color-palette", "Thermal"), """
-                const plot = document.querySelector('#dynamic-spectrum-chart');
-                return plot.data[0].colorscale[0][1] === 'rgb(0,0,50)' && !!plot.querySelector('.heatmaplayer image');
+                return rt4Benchmark.frames.get('dynamic-spectrum-chart')?.palette?.join() === '0,0,0,50';
             """)
             result["full_normalization"] = browser.js("""
-                const p = document.getElementById('dynamic-spectrum-chart');
+                const plot = document.getElementById('dynamic-spectrum-chart').scientificPlot;
                 const start = rt4Benchmark.timings.length;
-                for (let i=0; i<3; i++) rt4Benchmark.stats({columns:[0,p.data[0].x.length-1], channels:[0,2047]});
+                for (let i=0; i<3; i++) rt4Benchmark.stats({columns:[0,plot.x.length-1], channels:[0,2047]});
                 return rt4Benchmark.timings.slice(start);
             """)
             action("zoom", lambda: browser.js("""
-                const p = document.getElementById('dynamic-spectrum-chart');
-                const {x,y} = p.calcdata[0][0];
+                const plot = document.getElementById('dynamic-spectrum-chart').scientificPlot;
+                const {x,y} = plot;
                 const col = Math.min(20, x.length-1);
-                const start = rt4Benchmark.timings.length;
-                window.zoneMark = start;
-                void Plotly.relayout(p, {'xaxis.range':[x[0],x[col]], 'yaxis.range':[y[1210],y[1280]]});
+                window.zoneMark = rt4Benchmark.timings.length;
+                plot.frame.setRange({x:[x[0],x[col]], y:[y[1210],y[1280]]}, true);
             """), """
-                return rt4Benchmark.timings.slice(window.zoneMark).some(x => x.name === 'normalization.percentile' && x.detail <= 1600);
+                const marks = rt4Benchmark.timings.slice(window.zoneMark);
+                const normalized = marks.findIndex(x => x.name === 'normalization.percentile' && x.detail <= 1600);
+                return normalized >= 0 && marks.slice(normalized).some(x => x.name === 'heatmap.paint');
             """)
             result["restricted_normalization"] = browser.js("""
-                const p = document.getElementById('dynamic-spectrum-chart');
-                const region = rt4Benchmark.visibleRegion(p);
+                const plot = document.getElementById('dynamic-spectrum-chart').scientificPlot;
+                const region = plot.region();
                 const start = rt4Benchmark.timings.length;
                 for (let i=0; i<3; i++) rt4Benchmark.stats(region);
                 return rt4Benchmark.timings.slice(start);
             """)
             column = min(1, count - 1)
             action("crosshair_and_linked_previews", lambda: browser.heatmap_click(column, 1245, exact=True), """
-                const map = document.querySelector('#dynamic-spectrum-chart');
-                const light = document.querySelector('#light-curve-chart');
-                const spectrum = document.querySelector('#spectrum-chart');
-                const photo = document.querySelector('#channel-readout').textContent;
-                const shape = map.layout.shapes.find(s => s.name === 'selected-cell');
-                return photo.startsWith('Channel 1246') && shape && shape.y0 < map.data[0].y[1245] &&
-                    shape.y1 > map.data[0].y[1245] && !!light.querySelector('.scatterlayer .point') &&
-                    Number.isFinite(light.data[1].y[0]) && Number.isFinite(spectrum.data[1].y[0]) &&
+                const map = document.querySelector('#dynamic-spectrum-chart').scientificPlot;
+                const light = rt4Benchmark.frames.get('light-curve-chart');
+                const spectrum = rt4Benchmark.frames.get('spectrum-chart');
+                const selected = rt4Benchmark.frames.get('dynamic-spectrum-chart')?.selection;
+                const label = document.querySelector('#channel-readout').textContent;
+                const shape = map.selectionGeometry();
+                return label.startsWith('Channel 1246') && selected?.channel === 1245 &&
+                    shape && shape.top < shape.y && shape.bottom > shape.y &&
+                    Number.isFinite(light?.marker?.y) && light.marker.y === spectrum?.marker?.y &&
+                    map.sample(selected) === light.marker.y &&
                     !['light-status','spectrum-status'].some(id => document.getElementById(id).textContent.includes('Loading'));
             """)
             action("connected", lambda: change("#connect-preview", True), """
-                return document.querySelector('#light-curve-chart .scatterlayer .js-line')?.getAttribute('d')?.length > 20;
+                return rt4Benchmark.frames.get('light-curve-chart')?.connected;
             """)
             for kind in ("spectrum", "light"):
                 def add():
@@ -592,29 +633,30 @@ def browser_actions(browser, port, server, fox, paths, count):
                     browser.click(f"#dynamic-menu [data-add={kind}]")
                     browser.click(f'#viewer [role=tab][data-view="{kind}"]')
                 action(kind + "_add", add, f"""
-                    const p = document.querySelector('#{kind}-workspace-chart');
-                    return p.data?.length === 1 && !!p.querySelector('.scatterlayer .trace');
+                    return rt4Benchmark.frames.get('{kind}-workspace-chart')?.traces === 1;
                 """)
                 action(kind + "_remove", lambda: browser.click(f"#{kind}-workspace-tools [data-remove]"), f"""
-                    const p = document.querySelector('#{kind}-workspace-chart');
-                    return p.data?.length === 0 && !p.querySelector('.scatterlayer .trace');
+                    return rt4Benchmark.frames.get('{kind}-workspace-chart')?.traces === 0;
                 """)
                 browser.click('#viewer [role=tab][data-view="dynamic"]')
+
             def prepare_pan():
                 return browser.command("WebDriver:ExecuteAsyncScript", args=[], sandbox=None, script="""
                     const done = arguments[arguments.length - 1];
                     const p = document.querySelector('#dynamic-spectrum-chart');
                     p.scrollIntoView({block:'center'});
-                    Plotly.relayout(p, {dragmode:'pan'}).then(() => requestAnimationFrame(() => {
-                        window.panRange = p._fullLayout.xaxis.range[0];
-                        const r = p.querySelector('.nsewdrag').getBoundingClientRect();
-                        done([Math.round(r.left + .5 * r.width), Math.round(r.top + .5 * r.height)]);
-                    }));
+                    p.scientificPlot.frame.setMode('pan');
+                    requestAnimationFrame(() => {
+                        const frame = p.scientificPlot.frame;
+                        window.panRange = frame.range.x[0];
+                        const r = p.getBoundingClientRect();
+                        const {left, top, right, bottom} = frame.rect;
+                        done([Math.round(r.left + (left+right)/2), Math.round(r.top + (top+bottom)/2)]);
+                    });
                 """)["value"]
 
             pan_check = """
-                const p = document.querySelector('#dynamic-spectrum-chart');
-                return p._fullLayout.xaxis.range[0] !== window.panRange && !!p.querySelector('.heatmaplayer image');
+                return rt4Benchmark.frames.get('dynamic-spectrum-chart')?.x !== window.panRange;
             """
             for attempt in range(2):
                 x, y = prepare_pan()
@@ -631,16 +673,28 @@ def browser_actions(browser, port, server, fox, paths, count):
                     result.setdefault("interaction_notes", []).append(str(error))
             if "pan" not in actions:
                 action("pan_relayout", lambda: browser.js("""
-                    const p = document.querySelector('#dynamic-spectrum-chart');
-                    const range = p._fullLayout.xaxis.range;
+                    const frame = document.querySelector('#dynamic-spectrum-chart').scientificPlot.frame;
+                    const range = frame.range.x;
                     const shift = (range[1] - range[0]) * .1;
-                    void Plotly.relayout(p, {'xaxis.range': range.map(x=>x+shift)});
+                    frame.setRange({x:range.map(x=>x+shift)}, true);
                 """), pan_check)
             action("theme", lambda: browser.theme("light"), """
-                const map = document.querySelector('#dynamic-spectrum-chart');
                 return document.documentElement.dataset.theme === 'light' &&
-                    map.layout.paper_bgcolor === getComputedStyle(document.documentElement).getPropertyValue('--surface').trim();
+                    rt4Benchmark.frames.get('dynamic-spectrum-chart')?.background ===
+                        getComputedStyle(document.documentElement).getPropertyValue('--surface').trim();
             """)
+            # Verify repeat loading after the comparable actions so a cache miss does not move earlier measurements.
+            count_transfers = "return performance.getEntriesByType('resource').filter(e => e.name.includes('dynamic-spectrum')).length"
+            transfers = browser.js(count_transfers)
+            action("polarization_revisit", lambda: change("#polarization", "I"), """
+                return rt4Benchmark.frames.get('dynamic-spectrum-chart')?.polarization === 'I' &&
+                    !document.querySelector('#dynamic-status').textContent.includes('Loading');
+            """)
+            result["polarization_revisit_cached"] = browser.js(count_transfers) == transfers
+            result["gpu_fence_ms"] = browser.command("WebDriver:ExecuteAsyncScript", args=[], sandbox=None, script="""
+                const done = arguments[arguments.length - 1];
+                rt4Benchmark.complete(document.querySelector('#dynamic-spectrum-chart').scientificPlot).then(done);
+            """)["value"]
             result["timings"] = browser.js("return rt4Benchmark.timings")
             result["resource_timing"] = browser.js("""
                 return performance.getEntriesByType('resource').filter(e => e.name.includes('/api/'))
@@ -649,18 +703,20 @@ def browser_actions(browser, port, server, fox, paths, count):
                         download: e.responseEnd-e.responseStart}));
             """)
             result["graphics"] = browser.js("""
-                const canvas = document.createElement('canvas'), gl = canvas.getContext('webgl2');
-                if (!gl) return {webgl2:false};
-                const debug = gl.getExtension('WEBGL_debug_renderer_info');
-                return {webgl2:true, textureSize:gl.getParameter(gl.MAX_TEXTURE_SIZE),
-                    renderer:gl.getParameter(debug?.UNMASKED_RENDERER_WEBGL ?? gl.RENDERER)};
+                const plot = document.querySelector('#dynamic-spectrum-chart').scientificPlot;
+                const g = plot.gpu;
+                if (!g) return {webgl2:false, renderer:'Canvas 2D', reason:plot.fallbackReason};
+                return {webgl2:true, textureSize:g.maxTextureSize, renderer:g.renderer, tiles:g.tiles.length,
+                    gpuTimer:!!g.gl.getExtension('EXT_disjoint_timer_query_webgl2'),
+                    estimatedWebGLBytes:g.allocatedBytes, intensityTextureBytes:g.textureBytes,
+                    float32MaxAbsoluteError:g.conversionError};
             """)
             browser.click("#open-loader")
             replacement = paths[:1] if count > 1 else SAMPLES[:2]
             upload_ready(replacement, "replace_and_render")
             action("close", lambda: browser.js("document.querySelector('form[action=\"/close_dataset\"]').requestSubmit()"), """
-                return document.querySelector('#viewer').dataset.datasetUrl === '' &&
-                    !document.querySelector('#welcome').hidden && !document.querySelector('.heatmaplayer');
+                return document.querySelector('#viewer')?.dataset.datasetUrl === '' &&
+                    document.querySelector('#welcome')?.hidden === false && !document.querySelector('canvas.plot-graphics');
             """)
         except (AssertionError, ConnectionError, OSError, RuntimeError) as error:
             result["failure"] = str(error)
@@ -709,13 +765,25 @@ def environment(args):
         cpu = re.search(r"^model name\s*:\s*(.+)", Path("/proc/cpuinfo").read_text(), re.M)[1]
     except (OSError, TypeError):
         pass
+    sources = [ROOT / "pyproject.toml", ROOT / "uv.lock", Path(__file__),
+               Path(__file__).with_name("performance_browser.js"), Path(__file__).with_name("browser_smoke.py")]
+    sources.extend(path for path in (ROOT / "src").rglob("*")
+                   if path.is_file() and "__pycache__" not in path.parts)
+    source_digest = sha256()
+    for path in sorted(sources):
+        source_digest.update(str(path.relative_to(ROOT)).encode() + b"\0")
+        source_digest.update(sha256(path.read_bytes()).digest())
     return dict(
         python=platform.python_version(), os=platform.platform(), cpu_model=cpu,
-        hardware=vars(hardware_detector()()), plotly=version("plotly"), waitress=version("waitress"),
+        os_release=platform.freedesktop_os_release().get("PRETTY_NAME") if sys.platform.startswith("linux") else None,
+        hardware=vars(hardware_detector()()), plotly=None, renderer="WebGL2 and Canvas 2D",
+        transport="RT4B v1", waitress=version("waitress"),
         firefox=subprocess.check_output([args.firefox, "--version"], text=True).strip() if args.browser else None,
         salsa=json.loads(distribution("ncu-salsa-rt4").read_text("direct_url.json") or "{}"),
         viewer_base=subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
         working_tree=subprocess.check_output(["git", "status", "--short"], cwd=ROOT, text=True).splitlines(),
+        source_sha256=source_digest.hexdigest(),
+        counts=args.counts, browser=args.browser,
         application_config={"waitress_threads": 4, "resource_memory_budget_mib": args.memory_budget_mib,
                             "waitress_max_request_body_size": 2 ** 63,
                             **{key: value for key, value in create_app().config.items()
@@ -727,36 +795,60 @@ def environment(args):
 
 
 def run_suite(args):
-    output = {"environment": environment(args), "runs": [], "concurrency": {}}
+    current = environment(args)
+    output = {"environment": current, "runs": [], "concurrency": {}}
+    if args.resume and args.output.exists():
+        output = json.loads(args.output.read_text())
+        stable_fields = ("source_sha256", "viewer_base", "fixture_sha256", "python", "os", "cpu_model",
+                         "plotly", "waitress", "firefox", "application_config", "counts", "browser",
+                         "repetitions", "concurrency_only")
+        different = [key for key in stable_fields if current[key] != output["environment"].get(key)]
+        if different:
+            raise SystemExit("Cannot resume with different benchmark settings: " + ", ".join(different))
+
+    def checkpoint():
+        # Replace the output only after the new checkpoint has been written.
+        pending = args.output.with_name(args.output.name + ".partial")
+        pending.write_text(json.dumps(output, indent=2) + "\n")
+        pending.replace(args.output)
+
+    completed = {(run["count"], run["repetition"]) for run in output["runs"]}
     budget = args.memory_budget_mib * 1024 ** 2 if args.memory_budget_mib is not None else None
     with tempfile.TemporaryDirectory(prefix="rt4-performance-") as work:
         root = Path(work)
         for count in (() if args.concurrency_only else args.counts):
+            pending = [number for number in range(1, args.repeat + 1) if (count, number) not in completed]
+            if not pending:
+                continue
             paths = fixtures(count, root / f"fixtures-{count}")
-            for repetition in range(args.repeat):
-                print(f"{count} observations, repetition {repetition + 1}", flush=True)
+            for repetition in pending:
+                print(f"{count} observations, repetition {repetition}", flush=True)
                 folder = root / f"{count}-{repetition}"
                 folder.mkdir()
                 port = free_port()
                 with server_process(port, folder, budget) as (pid, trace, startup):
-                    run = dict(count=count, repetition=repetition + 1, startup_ms=startup,
+                    run = dict(count=count, repetition=repetition, startup_ms=startup,
                                synthetic=count > len(SAMPLES), channels=2048, source_bytes=sum(p.stat().st_size for p in paths),
                                backend=backend(port, pid, paths, count))
                     if args.browser:
                         run["browser"] = firefox_run(port, pid, paths, count, folder, args.firefox)
                     run["trace"] = [json.loads(line) for line in trace.read_text().splitlines()]
                     output["runs"].append(run)
-                    args.output.write_text(json.dumps(output, indent=2))
+                    checkpoint()
         if args.concurrency_only or max(args.counts) >= 512:
+            pending = [(label, cap) for label, cap in (("normal", budget), ("constrained", 180 * 1024 ** 2))
+                       if label not in output["concurrency"]]
+            if not pending:
+                return
             paths = fixtures(512, root / "fixtures-512")
-            for label, cap in (("normal", budget), ("constrained", 180 * 1024 ** 2)):
+            for label, cap in pending:
                 folder = root / label
                 folder.mkdir()
                 port = free_port()
                 with server_process(port, folder, cap) as (pid, trace, startup):
                     output["concurrency"][label] = concurrent(port, pid, paths)
                     output["concurrency"][label]["trace"] = [json.loads(line) for line in trace.read_text().splitlines()]
-                    args.output.write_text(json.dumps(output, indent=2))
+                    checkpoint()
 
 
 if __name__ == "__main__":

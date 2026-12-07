@@ -7,6 +7,7 @@ from werkzeug.wsgi import wrap_file
 
 from ..datasets import ViewerError
 from ..main.routes import current_revision
+from .binary import ARRAY_MEDIA_TYPE, array_packet
 from .exports import scientific_export, validate_selection
 from .services import POLARIZATIONS, light_curve_data, matrix_data, observation, spectrum_data
 
@@ -91,6 +92,18 @@ def science_response(dataset_id, revision, memory, produce):
                              lambda ticket: json_body(ticket, dataset_id, revision, produce()))
 
 
+def array_response(dataset_id, revision, kind, binary_estimate, produce):
+    def make_response(ticket):
+        packet = array_packet(dataset_id, revision, kind, produce())
+        body = ReservedBody(packet, ticket)
+        response = current_app.response_class(wrap_file(request.environ, body), mimetype=ARRAY_MEDIA_TYPE,
+                                              direct_passthrough=True)
+        response.content_length = packet.length
+        return response
+
+    return reserved_response("science", binary_estimate, make_response)
+
+
 @bp.get("")
 def dataset(dataset_id, revision):
     data = owned_dataset(dataset_id, revision)
@@ -116,8 +129,9 @@ def dataset(dataset_id, revision):
 def spectrum(dataset_id, revision, observation_id):
     data = owned_dataset(dataset_id, revision)
     spectrum = data.spectrum(observation_id)
-    return science_response(dataset_id, revision, BASE + len(spectrum.velocity_table) * 5 * 112,
-                            lambda: spectrum_data(data, observation_id))
+    width = len(spectrum.velocity_table)
+    return array_response(dataset_id, revision, "spectrum", BASE + width * 5 * 8,
+                          lambda: spectrum_data(data, observation_id))
 
 
 @bp.get("/dynamic-spectrum")
@@ -127,8 +141,11 @@ def dynamic_spectrum(dataset_id, revision):
     if pol not in POLARIZATIONS:
         raise ViewerError("invalid_polarization", "Choose I, V, LHC or RHC.", 400)
     width, epochs = data.max_channel_count, len(data.observation_ids)
-    return science_response(dataset_id, revision, BASE + width * (epochs + 1) * 112 + epochs * 512,
-                            lambda: matrix_data(data, pol))
+    # SALSA builds a double matrix. Allow a second buffer for narrowing Float32
+    # inputs or changing byte order. Axis checks and the directory are lower order.
+    return array_response(dataset_id, revision, "dynamic",
+                          BASE + width * epochs * 16 + width * 64 + epochs * 512,
+                          lambda: matrix_data(data, pol))
 
 
 @bp.get("/light-curve")
@@ -137,8 +154,11 @@ def light_curve(dataset_id, revision):
     velocity = request.args.get("velocity", type=float)
     if velocity is None:
         raise ViewerError("invalid_velocity", "Enter a finite velocity in km/s.", 400)
-    return science_response(dataset_id, revision, BASE + len(data.observation_ids) * 1536 + data.max_channel_count * 64,
-                            lambda: light_curve_data(data, velocity))
+    epochs = len(data.observation_ids)
+    axes = BASE + data.max_channel_count * 64
+    # SALSA constructs typed columns and a table. Packing strided columns may copy them.
+    return array_response(dataset_id, revision, "light", axes + epochs * 768,
+                          lambda: light_curve_data(data, velocity))
 
 
 @bp.post("/exports/<kind>")

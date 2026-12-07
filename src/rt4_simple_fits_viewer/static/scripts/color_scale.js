@@ -41,7 +41,7 @@ const dynamicColorScale = (() => {
         return samples[start];
     }
 
-    function statistics(matrix, rms, region) {
+    function statistics(matrix, rms, region, scratch = null) {
         if (!region) return null;
         const {columns: [first, last], channels: [bottom, top]} = region;
         let noise = 0;
@@ -52,11 +52,16 @@ const dynamicColorScale = (() => {
                 noise += (rms[column] - noise) / count;
             }
         }
-        const samples = new Float64Array((last - first + 1) * (top - bottom + 1));
+        const capacity = (last - first + 1) * (top - bottom + 1);
+        const Type = matrix instanceof Float32Array ? Float32Array : Float64Array;
+        const reusable = scratch && capacity * Type.BYTES_PER_ELEMENT <= 8 * 1024 * 1024;
+        const samples = reusable && scratch.buffer instanceof Type && scratch.buffer.length >= capacity
+            ? scratch.buffer : new Type(capacity);
+        if (reusable) scratch.buffer = samples;
         let size = 0;
         for (let row = bottom; row <= top; row++) {
             for (let column = first; column <= last; column++) {
-                const sample = matrix[row][column];
+                const sample = matrix[row * rms.length + column];
                 if (Number.isFinite(sample)) samples[size++] = sample;
             }
         }

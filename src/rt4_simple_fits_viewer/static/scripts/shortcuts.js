@@ -71,7 +71,7 @@ for (const {title, keys} of shortcutGroups) {
     shortcutReference.append(group);
 }
 
-function registerViewerShortcuts({move, dynamicActive, blocked, cancelZoom}) {
+function registerViewerShortcuts({move, dynamicActive, blocked, cancelZoom}, signal) {
     const [dataset, dynamic, , tabs, plots, exports] = shortcutGroups.map(group => group.keys);
     const map = document.getElementById("dynamic-spectrum-chart");
     map.title = dynamic.filter(item => item.move).map(item =>
@@ -122,7 +122,7 @@ function registerViewerShortcuts({move, dynamicActive, blocked, cancelZoom}) {
             event.preventDefault();
             if (!event.repeat || binding.action !== "welcome") control.click();
         }
-    });
+    }, {signal});
 
     const metadata = shortcutControls.get("copy");
     document.addEventListener("copy", event => {
@@ -138,5 +138,5 @@ function registerViewerShortcuts({move, dynamicActive, blocked, cancelZoom}) {
         event.clipboardData.setData("text/plain", activeRows.map(row =>
             columns.map(column => row[column] ?? "").join("\t")).join("\n"));
         event.preventDefault();
-    });
+    }, {signal});
 }
