@@ -9,6 +9,7 @@
         </span>
         {% if dataset_url %}
         <button type="button" id="open-loader" class="control">{{ icon('folder-open') }} Open Dataset…</button>
+        <button type="button" id="back-to-welcome" class="control" data-shortcut="welcome">Back to Welcome</button>
         <form action="{{ url_for('main.close_dataset') }}" method="post">
             <input type="hidden" name="csrf" value="{{ csrf }}">
             <input type="hidden" name="revision" value="{{ revision }}">
@@ -24,11 +25,11 @@
                 <option value="dark">Dark</option>
             </select>
         </label>
+        <button id="open-help" type="button" class="control">Help</button>
     </div>
 </header>
 <main id="viewer" data-dataset-url="{{ dataset_url or '' }}">
-    {% if not dataset_url %}
-    <section class="welcome">
+    <section class="welcome" id="welcome" {% if dataset_url %}hidden{% endif %}>
         <div class="welcome-intro flex items-center gap-3">
             <img src="{{ url_for('static', filename=brand.icon) }}" alt="" width="46" height="46">
             <div>
@@ -37,11 +38,15 @@
             </div>
         </div>
         <section class="welcome-panel">
+            {% if dataset_url %}
+            <button type="button" id="resume-workspace" class="control primary">Resume Current Dataset</button>
+            {% else %}
             <h2>Get started</h2>
             {{ loader(csrf, revision, message, config.FITS_MAX_FILES, config.FITS_MAX_BYTES) }}
+            {% endif %}
         </section>
     </section>
-    {% else %}
+    {% if dataset_url %}
     <dialog id="dataset-loader" aria-labelledby="loader-title" {% if message %}data-reopen{% endif %}>
         <h2 id="loader-title">Open Dataset</h2>
         {{ loader(csrf, revision, message, config.FITS_MAX_FILES, config.FITS_MAX_BYTES) }}
@@ -72,16 +77,39 @@
             <div id="view-panels" class="plot-grid" data-view="dynamic" role="tabpanel" aria-labelledby="tab-dynamic">
                 <section class="plot-panel" data-panel="dynamic">
                     <h2 class="section-bar">Dynamic Spectrum</h2>
+                    <div class="toolbar flex flex-wrap items-center gap-2">
+                        <label><input id="log-colors" type="checkbox" disabled> Log scale</label>
+                        <label>Palette
+                            <select class="control" id="color-palette" disabled></select>
+                        </label>
+                        <details id="range-menu">
+                            <summary class="control">Range ▾</summary>
+                            <div>
+                                <button type="button" data-bound="first-epoch" data-shortcut="first-epoch">First Epoch from Selection</button>
+                                <button type="button" data-bound="last-epoch" data-shortcut="last-epoch">Last Epoch from Selection</button>
+                                <button type="button" data-bound="lower-velocity" data-shortcut="lower-velocity">Lower Velocity from Selection</button>
+                                <button type="button" data-bound="upper-velocity" data-shortcut="upper-velocity">Upper Velocity from Selection</button>
+                                <button type="button" id="reset-range" data-shortcut="reset-range">Reset Heat Map Range</button>
+                            </div>
+                        </details>
+                    </div>
                     <p id="dynamic-status" class="plot-status" role="status">Loading dynamic spectrum…</p>
-                    <div id="dynamic-spectrum-chart" class="scientific-plot" hidden></div>
+                    <div id="dynamic-spectrum-chart" class="scientific-plot" tabindex="0" aria-label="Dynamic spectrum" hidden></div>
                 </section>
                 <section class="plot-panel" data-panel="spectrum-preview">
-                    <h2 class="section-bar">Single Spectrum</h2>
+                    <div class="section-bar preview-toolbar">
+                        <h2>Single Spectrum</h2>
+                        <button class="control" type="button" data-export="spectrum-preview" disabled>Export…</button>
+                    </div>
                     <p id="spectrum-status" class="plot-status" role="status">Loading spectrum…</p>
                     <div id="spectrum-chart" class="scientific-plot" hidden></div>
                 </section>
                 <section class="plot-panel" data-panel="light-preview">
-                    <h2 class="section-bar">Light Curve</h2>
+                    <div class="section-bar preview-toolbar">
+                        <h2>Light Curve</h2>
+                        <label><input id="connect-preview" type="checkbox" disabled> Connect points</label>
+                        <button class="control" type="button" data-export="light-preview" disabled>Export…</button>
+                    </div>
                     <p id="light-status" class="plot-status" role="status">Loading light curve…</p>
                     <div id="light-curve-chart" class="scientific-plot" hidden></div>
                 </section>
@@ -92,6 +120,10 @@
                         <button class="control" type="button" data-remove disabled>Remove Last</button>
                         <button class="control" type="button" data-clear disabled>Clear</button>
                         <label><input type="checkbox" data-legend checked disabled> Show legend</label>
+                        {% if key == 'light' %}
+                        <label><input type="checkbox" data-connect disabled> Connect points</label>
+                        {% endif %}
+                        <button class="control" type="button" data-export="{{ key }}" disabled>Export…</button>
                         <span class="muted" data-count role="status">No curves added</span>
                     </div>
                     <div id="{{ key }}-workspace-chart" class="scientific-plot"></div>
@@ -99,14 +131,14 @@
                 {% endfor %}
                 <section class="plot-panel" data-panel="properties">
                     <h2 class="section-bar">Observation Properties</h2>
-                    <div id="header-table-container">
+                    <div id="header-table-container" data-shortcut="copy">
                         <p class="muted p-2">No observation selected</p>
                     </div>
                 </section>
             </div>
         </div>
     </div>
-    <footer class="status-bar flex flex-wrap items-center gap-x-4 gap-y-1">
+    <footer id="workspace-status" class="status-bar flex flex-wrap items-center gap-x-4 gap-y-1">
         <span id="observation-readout" role="status">No observation selected</span>
         <span id="channel-readout" role="status">No channel selected</span>
         <span id="workspace-action" role="status"></span>
@@ -115,6 +147,36 @@
         <button type="button" data-add="spectrum">Add to Single Spectrum View</button>
         <button type="button" data-add="light">Add to Light Curve View</button>
     </div>
+    <dialog id="export-dialog" aria-labelledby="export-heading">
+        <h2 id="export-heading">Export Scientific Data</h2>
+        <form id="export-form">
+            <div class="flex flex-wrap items-center gap-3">
+                <label>Format
+                    <select class="control" name="format" data-shortcut="export-format">
+                        <option value="txt">TXT</option><option value="csv">CSV</option>
+                    </select>
+                </label>
+                <label>CSV separator
+                    <select class="control" name="separator" data-shortcut="export-separator" disabled>
+                        <option value=",">Comma</option><option value=";">Semicolon</option>
+                    </select>
+                </label>
+                <label id="export-iso"><input type="checkbox" name="include_iso" data-shortcut="export-iso"> Include ISO time</label>
+            </div>
+            <p id="export-error" class="plot-status" role="alert"></p>
+            <div class="flex justify-end gap-2 mt-3">
+                <button class="control" type="button" id="cancel-export">Cancel</button>
+                <button class="control primary" type="submit">Download</button>
+            </div>
+        </form>
+    </dialog>
     {% endif %}
+    <dialog id="shortcut-help" aria-labelledby="help-title">
+        <h2 id="help-title">Keyboard Shortcuts</h2>
+        <dl id="shortcut-reference"></dl>
+        <form method="dialog" class="flex justify-end mt-3">
+            <button class="control" type="submit">Close</button>
+        </form>
+    </dialog>
 </main>
 {% endblock %}

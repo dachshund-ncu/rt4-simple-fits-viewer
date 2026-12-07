@@ -5,8 +5,10 @@ from math import isfinite
 from ncu_salsa_rt4 import SpectralGridError
 
 from ..datasets import ViewerError
+from .desktop import spectral_rms
 
 POLARIZATIONS = ("I", "V", "LHC", "RHC")
+SAMPLE_ARRAYS = dict(zip(POLARIZATIONS, ("i_tab", "v_tab", "lhc_tab", "rhc_tab")))
 VELOCITY = {"unit": "km/s", "convention": "radio", "reference": "SALSA RT4 VSYS + DOPP_VTO"}
 TIME = {"format": "MJD", "scale": "UTC", "unit": "d"}
 
@@ -84,8 +86,17 @@ def matrix_data(dataset, polarization):
         **shared_result(dataset, cube, warnings),
         "polarization": polarization, "velocity": values(cube.get_vel_array()),
         "amplitude": [values(row) for row in matrix],
+        "color_rms": [spectral_rms(getattr(s, SAMPLE_ARRAYS[polarization])) for s in cube.spectra],
+        "color_rms_method": "RT4SV++ default RMS windows, full spectrum",
         "dimensions": ["velocity", "observation"],
     }
+
+
+def native_light_curve(cube, velocity):
+    try:
+        return cube.get_light_curve(velocity)
+    except SpectralGridError:
+        raise ViewerError("incompatible_grid", "The FITS spectral grids differ. Open individual spectra or load a compatible series.") from None
 
 
 def light_curve_data(dataset, velocity):
@@ -95,10 +106,7 @@ def light_curve_data(dataset, velocity):
     axis = cube.get_vel_array()
     if not axis[0] <= velocity <= axis[-1]:
         raise ViewerError("velocity_out_of_range", f"Select a velocity from {axis[0]:.6g} to {axis[-1]:.6g} km/s.")
-    try:
-        frame = cube.get_light_curve(velocity)
-    except SpectralGridError:
-        raise ViewerError("incompatible_grid", "The FITS spectral grids differ. Open individual spectra or load a compatible series.") from None
+    frame = native_light_curve(cube, velocity)
     # SALSA returns the samples without reporting the nearest channel index.
     channel = int(abs(axis - velocity).argmin())
     return {

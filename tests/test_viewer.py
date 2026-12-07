@@ -1,8 +1,10 @@
-from io import BytesIO
+from csv import reader
+from io import BytesIO, StringIO
 from pathlib import Path
 import re
 import sys
 import tempfile
+from zipfile import ZipFile
 
 from astropy.io import fits
 from ncu_salsa_rt4 import FitsSpectrum
@@ -111,6 +113,97 @@ def test_science_matches_salsa_and_uses_explicit_units(app):
     assert light["amplitude"]["V"] == matrix["amplitude"][index]
     assert light["rms"]["I"][0] == expected.rmsIhc
     assert light["observation_ids"] == matrix["observation_ids"]
+
+
+EXPORT_FLUX_COLUMNS = ["I", "I_error", "V", "V_error", "LHC", "LHC_error", "RHC", "RHC_error"]
+
+
+def test_desktop_export_tables_keep_salsa_samples(app):
+    client = app.test_client()
+    assert upload(client, *SAMPLES).status_code == 303
+    dataset = client.get(dataset_url(client)).json
+    item = dataset["observations"][1]
+    science = client.get(item["spectrum_url"]).json
+    channel = 1246
+
+    def download(kind, selection, extension, **options):
+        response = client.post(dataset["export_urls"][kind],
+                               json={"selection": selection, "format": extension, **options})
+        assert response.status_code == 200
+        assert response.headers["Cache-Control"] == "no-store"
+        return response
+
+    txt = download("spectrum-preview", [item["id"]], "txt")
+    assert txt.mimetype == "text/plain"
+    assert txt.headers["Content-Disposition"] == "attachment; filename=cepa_averaged_over_time_from_2_to_2.txt"
+    lines = txt.get_data(as_text=True).splitlines()
+    assert lines[:5] == [
+        "# ----------------------------------------------", "# averaged over time from epoch 2 to 2",
+        "# time range (MJD): 59341.9 to 59341.9",
+        "# time range (ISO): 2021-05-07T21:21:02 to 2021-05-07T21:21:02", "# columns:",
+    ]
+    assert len(lines) == 7 + len(science["velocity"])
+    row = lines[7 + channel - 1].split()
+    assert row[:2] == [str(channel), f'{science["velocity"][channel - 1]:.7f}']
+    assert row[2::2] == [f'{science["amplitude"][pol][channel - 1]:.7f}' for pol in ("I", "V", "LHC", "RHC")]
+    assert row[3::2] == ["0.2172871", "0.2235451", "0.2594278", "0.3564679"]
+    assert lines[7].split()[2::2] == ["0.0000000"] * 4
+
+    csv = download("spectrum", [item["id"]], "csv", separator=";")
+    assert csv.mimetype == "text/csv"
+    assert csv.headers["Content-Disposition"] == f"attachment; filename={SAMPLES[1].stem}_ascii.csv"
+    rows = list(reader(StringIO(csv.get_data(as_text=True)), delimiter=";"))
+    assert rows[0] == ["channel", "V_lsr (km/s)", *EXPORT_FLUX_COLUMNS]
+    assert rows[channel] == row
+    assert rows[-1][0] == str(len(science["velocity"]))
+
+    light = download("light", [channel], "csv", include_iso=True)
+    assert light.headers["Content-Disposition"] == f"attachment; filename=cepa_lc_over_channel_{channel}.csv"
+    rows = list(reader(StringIO(light.get_data(as_text=True))))
+    assert rows[0] == ["time_in_isoformat", "MJD", "year", *EXPORT_FLUX_COLUMNS]
+    assert rows[2] == [item["utc"], f'{item["mjd"]:.7f}', "2021.3501427", *row[2:]]
+    assert [entry[0] for entry in rows[1:]] == [obs["utc"] for obs in dataset["observations"]]
+    assert download("light", [channel], "txt").get_data(as_text=True).splitlines()[2] == (
+        f'# velocity range: {science["velocity"][channel - 1]:.6g} to {science["velocity"][channel - 1]:.6g} km/s'
+    )
+    matrix = client.get(dataset["dynamic_url"]).json
+    assert f'{matrix["color_rms"][1]:.7f}' == row[3]
+
+
+def test_export_collections_validate_revision_and_selection(app, tmp_path):
+    client, other = app.test_client(), app.test_client()
+    duplicate = amended(tmp_path, name=SAMPLES[0].name)
+    assert upload(client, SAMPLES[0], duplicate).status_code == 303
+    dataset = client.get(dataset_url(client)).json
+    first, second = [entry["id"] for entry in dataset["observations"]]
+    url = dataset["export_urls"]["spectrum"]
+    options = {"format": "txt", "selection": [second, first, second]}
+    response = client.post(url, json=options)
+    assert response.status_code == 200
+    assert response.mimetype == "application/zip"
+    assert response.headers["Content-Disposition"] == "attachment; filename=spectra.zip"
+    with ZipFile(BytesIO(response.data)) as archive:
+        name = f"{SAMPLES[0].stem}_ascii.txt"
+        assert archive.namelist() == [name, f"epoch_1/{name}"]
+        assert b"spectrum from epoch no. 2" in archive.read(name)
+        assert b"spectrum from epoch no. 1" in archive.read(f"epoch_1/{name}")
+
+    light = dataset["export_urls"]["light"]
+    response = client.post(light, json={"format": "csv", "selection": [2, 1, 2]})
+    with ZipFile(BytesIO(response.data)) as archive:
+        assert archive.namelist() == ["cepa_lc_over_channel_2.csv", "cepa_lc_over_channel_1.csv"]
+        assert len(archive.read(archive.namelist()[0]).splitlines()) == 3
+
+    assert other.post(url, json=options).status_code == 404
+    assert client.post(url, json={"format": "txt", "selection": ["unknown"]}).status_code == 404
+    assert client.post(url, json={"format": "zip", "selection": [first]}).status_code == 400
+    assert client.post(light, json={"format": "txt", "selection": [False]}).status_code == 400
+    assert client.post(light, json={"format": "txt", "selection": [2049]}).status_code == 400
+    assert upload(client, SAMPLES[0], amended(tmp_path, DOPP_VTO=2.0)).status_code == 303
+    assert client.post(url, json=options).status_code == 404
+    new_dataset = client.get(dataset_url(client)).json
+    result = client.post(new_dataset["export_urls"]["light"], json={"format": "txt", "selection": [1]})
+    assert result.status_code == 422 and result.json["error"]["code"] == "incompatible_grid"
 
 
 def test_independent_clients_replace_close_and_reject_stale_mutations(app):

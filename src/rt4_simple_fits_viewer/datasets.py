@@ -20,6 +20,11 @@ class Dataset:
     id: str
     observation_ids: tuple[str, ...]
     _spectra: tuple[FitsSpectrum, ...]
+    export_source_label: str
+
+    @property
+    def common_channel_count(self):
+        return min(len(spectrum.velocity_table) for spectrum in self._spectra)
 
     def cube(self):
         # Load from the already admitted spectra. Never consult flags in cwd.
@@ -72,5 +77,6 @@ def load_dataset(sources, *, max_files=None, max_bytes=None, max_samples=None):
         for array in (spectrum.velocity_table, spectrum.i_tab, spectrum.v_tab, spectrum.lhc_tab, spectrum.rhc_tab):
             array.flags.writeable = False
         spectra.append(spectrum)
+    export_source_label = spectra[-1].sourcename
     spectra.sort(key=lambda spectrum: spectrum.mjd)
-    return Dataset(uuid4().hex, tuple(uuid4().hex for _ in spectra), tuple(spectra))
+    return Dataset(uuid4().hex, tuple(uuid4().hex for _ in spectra), tuple(spectra), export_source_label)

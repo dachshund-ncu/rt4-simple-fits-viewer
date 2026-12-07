@@ -21,7 +21,7 @@ async function startViewer(url) {
     const state = {
         dataset: null, observations: new Map(), id: null, polarization: "I", velocity: null,
         channel: null, epochRange: null, velocityRange: null,
-        separateEpochs: false, buttons: new Map(),
+        separateEpochs: false, buttons: new Map(), selectionBounds: null,
     };
     const config = {displaylogo: false, scrollZoom: true};
     const panels = byId("view-panels");
@@ -30,6 +30,11 @@ async function startViewer(url) {
     const readout = byId("channel-readout");
     const menu = byId("dynamic-menu");
     const actionStatus = byId("workspace-action");
+    const workspacePanel = byId("workspace");
+    const rangeMenu = byId("range-menu");
+    const logColors = byId("log-colors");
+    const colorPalette = byId("color-palette");
+    const connectPreview = byId("connect-preview");
     let menuSelection = null;
     let nextCurveId = 0;
     const allPlots = [...Object.values(plots), ...Object.values(workspaces)];
@@ -47,22 +52,35 @@ async function startViewer(url) {
         byId("polarization").parentElement.hidden = view !== "dynamic";
         reset.hidden = view === "properties";
         closeMenu();
+        rangeMenu.open = false;
         if (workspaces[view]) renderWorkspace(view);
     }
 
-    tabs.forEach((tab, index) => {
-        tab.addEventListener("click", () => selectView(tab));
-        tab.addEventListener("keydown", event => {
-            const next = {
-                ArrowRight: (index + 1) % tabs.length,
-                ArrowLeft: (index + tabs.length - 1) % tabs.length,
-                Home: 0, End: tabs.length - 1,
-            }[event.key];
-            if (next === undefined) return;
-            event.preventDefault();
-            tabs[next].focus();
-            selectView(tabs[next]);
-        });
+    tabs.forEach(tab => tab.addEventListener("click", () => selectView(tab)));
+
+    function showWelcome(show) {
+        workspacePanel.hidden = show;
+        byId("workspace-status").hidden = show;
+        byId("back-to-welcome").hidden = show;
+        byId("welcome").hidden = !show;
+        closeMenu();
+        rangeMenu.open = false;
+        (show ? byId("resume-workspace") : tabs.find(tab => tab.tabIndex === 0)).focus();
+    }
+
+    byId("back-to-welcome").addEventListener("click", () => showWelcome(true));
+    byId("resume-workspace").addEventListener("click", () => showWelcome(false));
+    registerViewerShortcuts({
+        move: moveSelection,
+        dynamicActive: () => !workspacePanel.hidden && panels.dataset.view === "dynamic" &&
+            plots.dynamic.ready && !plots.dynamic.node.hidden,
+        blocked: () => !menu.hidden || rangeMenu.open,
+        cancelZoom: () => {
+            const cancelled = !workspacePanel.hidden && allPlots.some(({node}) =>
+                node.getClientRects().length && cancelPlotlyBoxZoom(node));
+            if (cancelled) finishPointer();
+            return cancelled;
+        },
     });
 
     const observer = new ResizeObserver(entries => {
@@ -76,10 +94,24 @@ async function startViewer(url) {
 
     reset.addEventListener("click", () => {
         const workspace = workspaces[panels.dataset.view];
-        if (!workspace) state.epochRange = state.velocityRange = null;
-        for (const plot of workspace ? [workspace] : Object.values(plots)) {
-            if (plot.ready) Plotly.relayout(plot.node, {"xaxis.autorange": true, "yaxis.autorange": true});
+        const linked = !workspace && applySelectionBounds();
+        for (const plot of workspace ? [workspace] : [plots.spectrum, plots.light]) {
+            if (plot.ready) Plotly.relayout(plot.node, {
+                ...(!linked ? {"xaxis.autorange": true} : {}), "yaxis.autorange": true,
+            });
         }
+    });
+
+    bindDownloads(key => {
+        if (!state.dataset) return null;
+        const values = {
+            "spectrum-preview": () => [state.id],
+            "light-preview": () => [plots.light.data.channel],
+            spectrum: () => workspaces.spectrum.curves.map(curve => curve.data.observation.id),
+            light: () => workspaces.light.curves.map(curve => curve.data.channel),
+        }[key]();
+        const light = key.startsWith("light");
+        return {url: state.dataset.export_urls[light ? "light" : key], light, values};
     });
 
     async function readJSON(endpoint, signal) {
@@ -194,7 +226,7 @@ async function startViewer(url) {
             });
             const previewKey = ["spectrum", "light"].find(key => plots[key] === plot);
             if (previewKey && plot.node.data.length) {
-                const tint = traceColors()[plot.node.data[0].name];
+                const tint = traceColors()[state.polarization];
                 const update = {"line.color": tint, "marker.color": tint};
                 if (previewKey === "light") update["error_y.color"] = tint;
                 await Plotly.restyle(plot.node, update, [0]);
@@ -208,6 +240,7 @@ async function startViewer(url) {
         const controller = new AbortController();
         plot.request = controller;
         plot.status.textContent = "Loading…";
+        setPlotControls(key, false);
         delete plot.status.dataset.error;
         try {
             const data = await readJSON(endpoint, controller.signal);
@@ -227,6 +260,8 @@ async function startViewer(url) {
             plot.ready = true;
             reset.disabled = false;
             plot.status.textContent = data.warnings.join(" ");
+            setPlotControls(key, true);
+            if (key === "dynamic") scheduleColorUpdate();
             updateMarkers();
         } catch (error) {
             if (controller.signal.aborted) return;
@@ -237,12 +272,28 @@ async function startViewer(url) {
         }
     }
 
-    function lineTrace(data, polarization, scatter, tint) {
+    function setPlotControls(key, enabled) {
+        if (key === "dynamic") {
+            for (const control of [logColors, colorPalette, ...rangeMenu.querySelectorAll("button")]) {
+                control.disabled = !enabled;
+            }
+        } else {
+            document.querySelector(`[data-export="${key}-preview"]`).disabled = !enabled;
+            if (key === "light") connectPreview.disabled = !enabled;
+        }
+    }
+
+    function lightCurveMode(connected) {
+        return connected ? "markers+lines" : "markers";
+    }
+
+    function lineTrace(data, polarization, scatter, tint, connected = false) {
         return {
             type: "scatter", x: scatter ? epochCoordinates(data.observation_ids) : data.velocity,
-            y: data.amplitude[polarization], name: polarization,
-            mode: scatter ? "markers" : "lines",
+            y: data.amplitude[polarization],
+            mode: scatter ? lightCurveMode(connected) : "lines",
             marker: {color: tint, size: 6}, line: {color: tint, width: 1.5},
+            connectgaps: false,
             ...(scatter ? {
                 customdata: data.observation_ids,
                 error_y: {type: "data", array: data.rms[polarization], visible: true, color: tint},
@@ -253,15 +304,35 @@ async function startViewer(url) {
     const velocityAxis = {title: {text: "Radio velocity (km/s)"}};
     const range = (bounds) => bounds ? {range: bounds, autorange: false} : {};
 
+    function previewName(key, data) {
+        if (key === "light") return `Channel ${data.channel} · ${data.selected_velocity.toFixed(3)} km/s`;
+        const ordinal = state.observations.get(data.observation.id).ordinal;
+        return `[${ordinal - 1}] ${data.observation.utc} · ${state.polarization}`;
+    }
+
     function previewFigure(key, data) {
         const scatter = key === "light";
+        const trace = lineTrace(data, state.polarization, scatter, traceColors()[state.polarization], connectPreview.checked);
+        trace.name = previewName(key, data);
+        trace.showlegend = true;
+        const figure = layout(key, scatter ? {...timeAxis(), ...range(state.epochRange)}
+            : {...velocityAxis, ...range(state.velocityRange)}, {title: {text: amplitudeLabel(data)}});
+        figure.showlegend = true;
+        figure.margin.t = 32;
+        Object.assign(figure.legend, {
+            x: 1, xanchor: "right", y: 1, font: {size: 11}, itemclick: false, itemdoubleclick: false,
+        });
         return [
-            [lineTrace(data, state.polarization, scatter, traceColors()[state.polarization]), selectionMarker(key, data)],
-            layout(key, scatter ? {...timeAxis(), ...range(state.epochRange)}
-                : {...velocityAxis, ...range(state.velocityRange)},
-                {title: {text: amplitudeLabel(data)}}),
+            [trace, selectionMarker(key, data)], figure,
         ];
     }
+
+    connectPreview.addEventListener("change", () => {
+        const plot = plots.light;
+        if (plot.ready && !plot.node.hidden) {
+            Plotly.restyle(plot.node, {mode: lightCurveMode(connectPreview.checked)}, [0]);
+        }
+    });
 
     function recolorPreviews() {
         for (const key of ["spectrum", "light"]) {
@@ -269,7 +340,7 @@ async function startViewer(url) {
             if (!plot.ready || plot.node.hidden) continue;
             const trace = lineTrace(plot.data, state.polarization, key === "light", traceColors()[state.polarization]);
             Plotly.restyle(plot.node, {
-                y: [trace.y], name: trace.name, "line.color": trace.line.color,
+                y: [trace.y], name: previewName(key, plot.data), "line.color": trace.line.color,
                 "marker.color": trace.marker.color,
                 ...(trace.error_y ? {"error_y.array": [trace.error_y.array], "error_y.color": trace.error_y.color} : {}),
             }, [0]);
@@ -289,8 +360,9 @@ async function startViewer(url) {
         if (!workspace.dirty || panels.dataset.view !== key) return;
         workspace.dirty = false;
         const scatter = key === "light";
+        const connected = scatter && tools.querySelector("[data-connect]").checked;
         const traces = curves.map(({data, polarization, name, uid}, index) => ({
-            ...lineTrace(data, polarization, scatter, curveColors[index % curveColors.length]),
+            ...lineTrace(data, polarization, scatter, curveColors[index % curveColors.length], connected),
             name, uid,
         }));
         const figure = layout(key, scatter ? timeAxis() : velocityAxis, {
@@ -318,6 +390,11 @@ async function startViewer(url) {
             changed();
         });
         workspace.tools.querySelector("[data-legend]").addEventListener("change", changed);
+        workspace.tools.querySelector("[data-connect]")?.addEventListener("change", event => {
+            if (workspace.ready && workspace.curves.length) {
+                Plotly.restyle(workspace.node, {mode: lightCurveMode(event.target.checked)});
+            }
+        });
     }
 
     function curveEndpoint(velocity) {
@@ -334,7 +411,8 @@ async function startViewer(url) {
     function openMenu(event) {
         const cell = heatmapInteraction.hit(plots.dynamic.node, event);
         const matrix = plots.dynamic.data;
-        if (!cell || !Number.isFinite(matrix?.amplitude[cell.channel]?.[cell.column])) return;
+        if (!cell || matrix?.polarization !== state.polarization ||
+            !Number.isFinite(matrix.amplitude[cell.channel]?.[cell.column])) return;
         event.preventDefault();
         menuSelection = {
             datasetId: state.dataset.dataset_id, revision: state.dataset.revision,
@@ -375,9 +453,19 @@ async function startViewer(url) {
     });
     document.addEventListener("pointerdown", event => {
         if (!menu.hidden && !menu.contains(event.target)) closeMenu();
+        if (rangeMenu.open && !rangeMenu.contains(event.target)) rangeMenu.open = false;
     });
     document.addEventListener("keydown", event => {
-        if (event.key === "Escape" && !menu.hidden) closeMenu();
+        if (event.key !== "Escape") return;
+        if (!menu.hidden) {
+            closeMenu();
+            plots.dynamic.node.focus({preventScroll: true});
+            event.preventDefault();
+        } else if (rangeMenu.open) {
+            rangeMenu.open = false;
+            rangeMenu.querySelector("summary").focus();
+            event.preventDefault();
+        }
     });
     window.addEventListener("resize", closeMenu);
     window.addEventListener("scroll", closeMenu, {passive: true});
@@ -425,30 +513,171 @@ async function startViewer(url) {
         });
     }
 
+    let colorTimer;
+    let pointerDown = false;
+    let pendingColorUpdate = false;
+
+    function finishPointer() {
+        pointerDown = false;
+        if (pendingColorUpdate) {
+            pendingColorUpdate = false;
+            scheduleColorUpdate();
+        }
+    }
+
+    window.addEventListener("blur", finishPointer);
+    for (const name of Object.keys(dynamicColorScale.palettes)) colorPalette.add(new Option(name));
+    try {
+        const saved = localStorage.getItem("viewer-color-palette");
+        if (Object.hasOwn(dynamicColorScale.palettes, saved)) colorPalette.value = saved;
+        logColors.checked = localStorage.getItem("viewer-log-colors") === "true";
+    } catch { /* The active workspace works with browser storage disabled. */ }
+    for (const input of [logColors, colorPalette]) {
+        input.addEventListener("change", () => {
+            try {
+                localStorage.setItem("viewer-color-palette", colorPalette.value);
+                localStorage.setItem("viewer-log-colors", logColors.checked);
+            } catch { /* Keep the preference for this page. */ }
+            scheduleColorUpdate(0);
+        });
+    }
+
+    function viewportColor(data, region) {
+        const plot = plots.dynamic;
+        const key = region && `${region.columns.join(",")}:${region.channels.join(",")}`;
+        if (plot.colorStats?.data !== data || plot.colorStats.key !== key) {
+            plot.colorStats = {data, key, values: dynamicColorScale.statistics(data.amplitude, data.color_rms, region)};
+        }
+        const bounds = dynamicColorScale.bounds(plot.colorStats.values, logColors.checked);
+        return heatmapInteraction.colorTrace(data.amplitude, bounds, logColors.checked, colorPalette.value);
+    }
+
+    function scheduleColorUpdate(delay = 85) {
+        clearTimeout(colorTimer);
+        colorTimer = setTimeout(async () => {
+            const plot = plots.dynamic;
+            await plot.render?.catch(() => {});
+            if (pointerDown) {
+                pendingColorUpdate = true;
+                return;
+            }
+            if (!plot.ready || plot.node.hidden) return;
+            const previous = plot.color;
+            const current = viewportColor(plot.data, heatmapInteraction.visibleRegion(plot.node));
+            if (previous.z === current.z && previous.zmin === current.zmin && previous.zmax === current.zmax &&
+                previous.colorscale.join() === current.colorscale.join()) return;
+            plot.color = current;
+            plot.render = heatmapInteraction.updateColor(plot.node, current, previous);
+            await plot.render;
+        }, delay);
+    }
+
     function loadMatrix() {
+        const plot = plots.dynamic;
         const endpoint = new URL(state.dataset.dynamic_url, location.href);
         endpoint.searchParams.set("pol", state.polarization);
-        refresh("dynamic", endpoint, data => [[{
-            type: "heatmap", x: epochCoordinates(data.observation_ids), y: data.velocity,
-            z: data.amplitude, colorscale: "Jet", hoverongaps: false,
-            meta: data.observation_ids,
-            colorbar: {
-                title: {text: amplitudeLabel(data), side: "right"}, thickness: 12,
-            },
-        }], layout("dynamic", timeAxis(), velocityAxis)]);
+        refresh("dynamic", endpoint, data => {
+            const region = plot.ready ? heatmapInteraction.visibleRegion(plot.node) : {
+                columns: [0, data.observation_ids.length - 1], channels: [0, data.velocity.length - 1],
+            };
+            const color = viewportColor(data, region);
+            plot.color = color;
+            return [[{
+                ...color, type: "heatmap", x: epochCoordinates(data.observation_ids), y: data.velocity,
+                hoverongaps: false, meta: data.observation_ids,
+                colorbar: {...color.colorbar, title: {text: amplitudeLabel(data), side: "right"}, thickness: 12},
+            }], layout("dynamic", {...timeAxis(), ...range(state.epochRange), ...activeRange("x")},
+                {...velocityAxis, ...range(state.velocityRange), ...activeRange("y")})];
+        });
+    }
+
+    function fullSelectionBounds(matrix) {
+        return {x: [0, matrix.observation_ids.length - 1], y: [0, matrix.velocity.length - 1]};
+    }
+
+    function applySelectionBounds() {
+        const plot = plots.dynamic;
+        if (!plot.ready || plot.node.hidden) return false;
+        const full = fullSelectionBounds(plot.data);
+        const limits = state.selectionBounds ?? full;
+        const axes = Object.fromEntries(["x", "y"].flatMap(axis => {
+            const [first, last] = limits[axis];
+            const [lower, upper] = heatmapInteraction.selectionRange(plot.node, axis, limits[axis]);
+            return [
+                [`${axis}axis.minallowed`, first > 0 ? lower : null],
+                [`${axis}axis.maxallowed`, last < full[axis][1] ? upper : null],
+                ...(first > 0 || last < full[axis][1]
+                    ? [[`${axis}axis.range`, [lower, upper]]] : [[`${axis}axis.autorange`, true]]),
+            ];
+        }));
+        Plotly.relayout(plot.node, axes);
+        return true;
+    }
+
+    function moveSelection(epochs, channels) {
+        const matrix = plots.dynamic.data;
+        const limits = state.selectionBounds ?? fullSelectionBounds(matrix);
+        const step = (index, direction, [first, last]) => {
+            const next = index + direction;
+            if (next < first || next > last) return direction > 0 ? first : last;
+            return next;
+        };
+        if (epochs) {
+            const column = step(matrix.observation_ids.indexOf(state.id), epochs, limits.x);
+            selectObservation(matrix.observation_ids[column]);
+        }
+        if (channels) selectChannel(step(state.channel, channels, limits.y), matrix.velocity);
+    }
+
+    rangeMenu.querySelectorAll("[data-bound]").forEach(button => button.addEventListener("click", () => {
+        const matrix = plots.dynamic.data;
+        const limits = state.selectionBounds ?? fullSelectionBounds(matrix);
+        const [axis, side] = {
+            "first-epoch": ["x", 0], "last-epoch": ["x", 1],
+            "lower-velocity": ["y", 0], "upper-velocity": ["y", 1],
+        }[button.dataset.bound];
+        const index = axis === "x" ? matrix.observation_ids.indexOf(state.id) : state.channel;
+        if (!Number.isInteger(index) || index < 0 || (side === 0 && index > limits[axis][1]) ||
+            (side === 1 && index < limits[axis][0])) return;
+        limits[axis][side] = index;
+        state.selectionBounds = limits;
+        if (rangeMenu.open) rangeMenu.querySelector("summary").focus();
+        rangeMenu.open = false;
+        applySelectionBounds();
+    }));
+
+    byId("reset-range").addEventListener("click", () => {
+        state.selectionBounds = null;
+        if (rangeMenu.open) rangeMenu.querySelector("summary").focus();
+        rangeMenu.open = false;
+        applySelectionBounds();
+    });
+
+    setPlotControls("dynamic", false);
+
+    function activeRange(axis) {
+        const limits = state.selectionBounds?.[axis];
+        if (!limits) return {};
+        const edges = heatmapInteraction.selectionRange(plots.dynamic.node, axis, limits);
+        const last = fullSelectionBounds(plots.dynamic.data)[axis][1];
+        return {
+            minallowed: limits[0] > 0 ? edges[0] : null,
+            maxallowed: limits[1] < last ? edges[1] : null,
+        };
     }
 
     function linkRange(event, axis, key, target) {
         const bounds = event[`${axis}.range`] ??
             (event[`${axis}.range[0]`] !== undefined
                 ? [event[`${axis}.range[0]`], event[`${axis}.range[1]`]] : undefined);
-        if (!bounds && !event[`${axis}.autorange`]) return;
+        if (!bounds && !event[`${axis}.autorange`]) return false;
         state[key] = bounds ?? null;
         const linked = plots[target];
         if (linked.ready && !linked.node.hidden) {
             const update = bounds ? {"xaxis.range": bounds} : {"xaxis.autorange": true};
             Plotly.relayout(linked.node, update);
         }
+        return true;
     }
 
     function connectPlot(key, node) {
@@ -457,6 +686,7 @@ async function startViewer(url) {
             if (key === "dynamic") {
                 const [channel, column] = point.pointNumber;
                 const matrix = plots.dynamic.data;
+                node.focus({preventScroll: true});
                 selectObservation(matrix.observation_ids[column]);
                 selectChannel(channel, matrix.velocity);
             } else if (point.curveNumber === 0) {
@@ -465,10 +695,15 @@ async function startViewer(url) {
             }
         });
         if (key === "dynamic") {
-            node.addEventListener("contextmenu", openMenu);
+            heatmapInteraction.bindContextMenu(node, openMenu);
+            node.addEventListener("pointerdown", event => { pointerDown = event.button === 0; });
+            for (const event of ["pointerup", "pointercancel"]) {
+                document.addEventListener(event, finishPointer, true);
+            }
             node.on("plotly_relayout", event => {
-                linkRange(event, "xaxis", "epochRange", "light");
-                linkRange(event, "yaxis", "velocityRange", "spectrum");
+                const timeChanged = linkRange(event, "xaxis", "epochRange", "light");
+                const velocityChanged = linkRange(event, "yaxis", "velocityRange", "spectrum");
+                if (timeChanged || velocityChanged) scheduleColorUpdate();
             });
         }
     }

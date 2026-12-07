@@ -1,9 +1,10 @@
 """HTTP boundary for the revision-scoped scientific API."""
 
-from flask import Blueprint, jsonify, request, url_for
+from flask import Blueprint, jsonify, request, send_file, url_for
 
 from ..datasets import ViewerError
 from ..main.routes import current_revision
+from .exports import scientific_export
 from .services import light_curve_data, matrix_data, observation, spectrum_data
 
 bp = Blueprint("api", __name__, url_prefix="/api/datasets/<dataset_id>/revisions/<revision>")
@@ -44,6 +45,8 @@ def dataset(dataset_id, revision):
         dataset_id, revision, observations=observations,
         dynamic_url=url_for("api.dynamic_spectrum", **links),
         light_curve_url=url_for("api.light_curve", **links),
+        export_urls={kind: url_for("api.export_data", kind=kind, **links)
+                     for kind in ("spectrum-preview", "spectrum", "light")},
     )
 
 
@@ -65,3 +68,16 @@ def light_curve(dataset_id, revision):
     if velocity is None:
         raise ViewerError("invalid_velocity", "Enter a finite velocity in km/s.", 400)
     return response(dataset_id, revision, **light_curve_data(data, velocity))
+
+
+@bp.post("/exports/<kind>")
+def export_data(dataset_id, revision, kind):
+    dataset = owned_dataset(dataset_id, revision)
+    options = request.get_json(silent=True)
+    if not isinstance(options, dict):
+        raise ViewerError("invalid_export", "Send the export options as JSON.", 400)
+    data, name, mime = scientific_export(
+        dataset, kind, options.get("selection"), options.get("format"),
+        options.get("separator", ","), options.get("include_iso", False),
+    )
+    return send_file(data, mimetype=mime, as_attachment=True, download_name=name)

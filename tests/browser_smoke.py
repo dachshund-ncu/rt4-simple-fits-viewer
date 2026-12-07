@@ -3,6 +3,7 @@
 import argparse
 import base64
 from contextlib import contextmanager
+from csv import reader
 import json
 from pathlib import Path
 import socket
@@ -11,6 +12,7 @@ import sys
 import tempfile
 from time import monotonic, sleep
 from urllib.request import urlopen
+from zipfile import ZipFile
 
 
 SAMPLES = sorted((Path(__file__).resolve().parents[1] / "sample_data").glob("*.fits"))
@@ -143,7 +145,19 @@ class Browser:
             "actions": actions,
         }])
 
-    def heatmap_click(self, column=1, channel=1245, button=0):
+    def key(self, key, *, modifiers=(), repeat=1):
+        codes = {"Control": "\ue009", "Shift": "\ue008", "Alt": "\ue00a", "Escape": "\ue00c",
+                 "Left": "\ue012", "Up": "\ue013", "Right": "\ue014", "Down": "\ue015"}
+        pressed = [codes[modifier] for modifier in modifiers]
+        value = codes.get(key, key)
+        actions = [("keyDown", mod) for mod in pressed] + [("keyDown", value)] * repeat
+        actions += [("keyUp", value)] + [("keyUp", mod) for mod in reversed(pressed)]
+        self.command("WebDriver:PerformActions", actions=[{
+            "type": "key", "id": "keyboard",
+            "actions": [{"type": action, "value": key} for action, key in actions],
+        }])
+
+    def heatmap_click(self, column=1, channel=1245, button=0, exact=False):
         point = self.js("""
             const [column, channel] = arguments;
             const chart = document.querySelector('#dynamic-spectrum-chart');
@@ -155,10 +169,28 @@ class Browser:
         """, column, channel)
         self.pointer([{"type": "pointerMove", "duration": 100, "x": point[0], "y": point[1], "origin": "viewport"}])
         if button == 0:
-            self.until(f"return document.querySelector('#dynamic-spectrum-chart')._hoverdata?.[0]?.pointNumber?.[1] === {column}",
-                       "Heatmap hover did not reach the requested observation")
+            self.until(f"""
+                const p = document.querySelector('#dynamic-spectrum-chart');
+                const bin = p._hoverdata?.[0]?.pointNumber;
+                return bin?.[1] === {column} && (!{json.dumps(exact)} || bin[0] === {channel});
+            """, "Heatmap hover did not reach the requested bin")
         self.pointer([{"type": "pointerDown", "button": button}, {"type": "pointerUp", "button": button}])
         return point
+
+    def zoom_channel(self, channel=1245, half_width=20):
+        bounds = self.js("""
+            const p = document.querySelector('#dynamic-spectrum-chart');
+            const {y} = p.data[0];
+            const [channel, halfWidth] = arguments;
+            const delta = halfWidth * (y[1] - y[0]);
+            const bounds = [y[channel] - delta, y[channel] + delta];
+            void Plotly.relayout(p, {'yaxis.range': bounds});
+            return bounds;
+        """, channel, half_width)
+        self.until(f"""
+            const range = document.querySelector('#dynamic-spectrum-chart')._fullLayout.yaxis.range;
+            return {json.dumps(bounds)}.every((value, i) => value === range[i]);
+        """, "Channel zoom did not settle")
 
 
 PLOTS_READY = """
@@ -218,6 +250,8 @@ def smoke(browser, url, screenshots, bad_file):
                    canvas.getClientRects().length > 0;
         """, f"{key} should start as an empty visible canvas")
     browser.click("#tab-dynamic")
+    browser.zoom_channel()
+    assert_color_range(browser)
     browser.heatmap_click()
     browser.until(f"return document.querySelector('#active-filename-badge').textContent === {json.dumps(SAMPLES[1].name)}",
                   "Heatmap observation did not update the linked spectrum")
@@ -335,6 +369,7 @@ def smoke(browser, url, screenshots, bad_file):
     ])
     browser.until(f"return document.querySelector('#dynamic-spectrum-chart')._fullLayout.xaxis.range[0] !== {before}",
                   "A pointer drag in pan mode did not move the time axis")
+    assert_color_range(browser)
     assert_selected_sample(browser, "V", 1)
 
     browser.command("WebDriver:SetWindowRect", width=760, height=900)
@@ -376,7 +411,7 @@ def assert_selected_sample(browser, polarization, column):
         if (!outline) return false;
         const edges = map.calcdata[0][0];
         const channel = edges.y.indexOf(outline.y0);
-        const intensity = map.data[0].z[channel]?.[COLUMN];
+        const intensity = (map.data[0].customdata ?? map.data[0].z)[channel]?.[COLUMN];
         const v = map.data[0].y[channel];
         const x = map.data[0].x[COLUMN];
         const pink = plot => {
@@ -384,8 +419,9 @@ def assert_selected_sample(browser, polarization, column):
             return marker && marker.getBoundingClientRect().width > 0;
         };
         return spectrum.data?.length === 2 && light.data?.length === 2 &&
-               spectrum.data[0].name === 'POLARIZATION' && light.data[0].name === 'POLARIZATION' &&
-               spectrum.data[1].x[0] === v && light.data[1].x[0] === x &&
+               spectrum.data[0].name.endsWith(' · POLARIZATION') &&
+               light.data[0].name === `Channel ${channel + 1} · ${v.toFixed(3)} km/s` &&
+               spectrum.data[1].x[0] === spectrum.data[0].x[channel] && light.data[1].x[0] === x &&
                spectrum.data[1].y[0] === intensity && light.data[1].y[0] === intensity &&
                spectrum.data[0].y[channel] === intensity && light.data[0].y[COLUMN] === intensity &&
                outline.x0 === edges.x[COLUMN] && outline.x1 === edges.x[COLUMN + 1] &&
@@ -414,25 +450,398 @@ def smoke_object_labels(browser, alias):
     """, "Both joint plots must render with a visible OBJECT warning")
     browser.command("WebDriver:SetWindowRect", width=1440, height=920)
     for column, channel in [(0, 0), (1, 2047)]:
-        browser.js("""
-            const plot = document.querySelector('#dynamic-spectrum-chart');
-            const channel = arguments[0];
-            const y = plot.data[0].y;
-            const v = y[channel];
-            const dv = y[1] - y[0];
-            void Plotly.relayout(plot, {'yaxis.range': [v - 3*dv, v + 3*dv]});
-        """, channel)
+        browser.zoom_channel(channel, half_width=3)
+        assert_color_range(browser)
         browser.until("""
             const p = document.querySelector('#dynamic-spectrum-chart');
-            return Math.abs(p.layout.yaxis.range[1] - p.layout.yaxis.range[0]) < 1;
-        """, "Edge channel zoom did not settle")
-        browser.heatmap_click(column=column, channel=channel)
+            return Date.now() - p._mouseDownTime >= p._context.doubleClickDelay;
+        """, "Previous click should leave Plotly's double-click window")
+        browser.heatmap_click(column=column, channel=channel, exact=True)
         browser.until(f"return document.querySelector('#channel-readout').textContent.startsWith('Channel {channel + 1} ·')",
                       "Clicked edge channel was not selected")
         assert_selected_sample(browser, "I", column)
         assert browser.js("return document.querySelector('#dynamic-spectrum-chart').data[0].x.join()") == "1,2"
+    browser.click("#connect-preview")
+    browser.until("""
+        const plot = document.querySelector('#light-curve-chart');
+        return plot.data[0].mode === 'markers+lines' && plot.data[0].x.join() === '1,2' &&
+               !!plot.querySelector('.scatterlayer path.js-line');
+    """, "Equal epochs should keep their stable order when connected")
     browser.click("form[action$='/close_dataset'] button")
     print("Firefox rendered the dynamic spectrum and light curve with different OBJECT labels and a visible warning")
+
+
+def assert_color_range(browser, logarithmic=False):
+    browser.until("""
+        const logarithmic = arguments[0];
+        const p = document.querySelector('#dynamic-spectrum-chart');
+        const trace = p.data[0];
+        if (Boolean(trace.customdata) !== logarithmic || !p.querySelector('.colorbar .cbaxis')) return false;
+        const matrix = trace.customdata ?? trace.z;
+        const edges = p.calcdata[0][0];
+        const intersects = (axis, range) => Array.from(axis.slice(0, -1), (_, index) => index)
+            .filter(index => axis[index + 1] > Math.min(...range) && axis[index] < Math.max(...range));
+        const columns = intersects(edges.x, p._fullLayout.xaxis.range);
+        const rows = intersects(edges.y, p._fullLayout.yaxis.range);
+        const visible = rows.flatMap(row => columns.map(column => matrix[row][column])).filter(Number.isFinite);
+        const windows = [...matrix.slice(99, 400), ...matrix.slice(1647, 1948)];
+        const noises = columns.map(column => Math.sqrt(windows.reduce((sum, row) =>
+            sum + row[column] * row[column], 0) / (windows.length - 1)));
+        let lower = logarithmic ? 0.1 : 0;
+        let upper = 1;
+        if (visible.length) {
+            visible.sort((a, b) => a - b);
+            lower = 2 * noises.reduce((a, b) => a + b, 0) / columns.length;
+            upper = visible[Math.ceil(0.999 * visible.length) - 1];
+            if (logarithmic && lower === 0) lower = upper > 0 ? Math.max(upper / 1000, 1e-280) : 0.1;
+            if (upper <= lower) upper = lower + Math.max(lower / 10, 1e-12);
+        }
+        const expected = logarithmic ? [Math.log10(lower), Math.log10(upper)] : [lower, upper];
+        const labels = p.querySelectorAll('.colorbar .cbaxis text');
+        return [...labels].some(label => label.textContent) &&
+               [trace.zmin, trace.zmax].every((value, i) => Math.abs(value - expected[i]) < 1e-10);
+    """.replace("arguments[0]", json.dumps(logarithmic)), "The rendered color range did not match the visible cells")
+
+
+def download(browser, folder, kind, extension, *, separator=",", include_iso=False):
+    before = set(folder.iterdir())
+    browser.click(f'[data-export="{kind}"]')
+    browser.js("""
+        const [extension, separator, includeIso] = arguments;
+        const fields = document.querySelector('#export-form').elements;
+        fields.format.value = extension;
+        fields.format.dispatchEvent(new Event('change'));
+        fields.separator.value = separator;
+        fields.include_iso.checked = includeIso;
+    """, extension, separator, include_iso)
+    browser.click("#export-form [type=submit]")
+    return wait_for(lambda: next((path for path in set(folder.iterdir()) - before
+                                  if path.suffix != ".part" and path.stat().st_size), None),
+                    f"{kind} {extension} did not download")
+
+
+def smoke_phase_1d(browser, downloads, screenshots):
+    def screenshot(name):
+        browser.screenshot(screenshots / f"{name}.png" if screenshots else None)
+
+    browser.command("WebDriver:SetWindowRect", width=1440, height=920)
+    browser.files(*SAMPLES)
+    browser.click("#submit-files")
+    browser.until(PLOTS_READY, "Phase 1D plots did not load")
+    edge_cases = browser.js("""
+        const probe = document.createElement('script');
+        probe.textContent = `
+            {
+                const row = Array(1000).fill(0);
+                row[40] = 9;
+                row[67] = 1e5;
+                const region = (last) => ({columns: [0, last], channels: [0, 0]});
+                const stats = (row, rms) => dynamicColorScale.statistics([row], rms, region(row.length - 1));
+                document.body.dataset.colorProbe = JSON.stringify([
+                    dynamicColorScale.bounds(stats(row, []), false),
+                    dynamicColorScale.bounds(stats([null, NaN, Infinity], [1, 2, 3]), true),
+                    dynamicColorScale.bounds(stats([0, -4], [0, 0]), true),
+                    dynamicColorScale.bounds(stats([2, 2], [1, 1]), false),
+                ]);
+            }`;
+        document.head.append(probe);
+        const cases = JSON.parse(document.body.dataset.colorProbe);
+        probe.remove();
+        return cases;
+    """)
+    assert edge_cases == [[0, 9], [0.1, 1], [0.1, 0.11000000000000001], [2, 2.2]]
+    assert_color_range(browser)
+    browser.zoom_channel()
+    assert_color_range(browser)
+    browser.heatmap_click()
+    assert_selected_sample(browser, "I", 1)
+    browser.until("""
+        const legend = id => [...document.querySelectorAll('#' + id + ' .legend .legendtext')]
+            .map(label => label.textContent);
+        return legend('spectrum-chart').join() === '[1] 2021-05-07T21:21:02 · I' &&
+               legend('light-curve-chart').join() === 'Channel 1246 · 6.729 km/s';
+    """, "Compact legends with a single entry were not drawn")
+    assert_color_range(browser)
+
+    browser.click('[data-export="light-preview"]')
+    browser.key("f", modifiers=["Alt", "Shift"])
+    assert browser.js("return document.activeElement.name") == "format"
+    browser.js("""
+        const format = document.activeElement;
+        format.value = 'csv';
+        format.dispatchEvent(new Event('change'));
+    """)
+    browser.key("s", modifiers=["Alt", "Shift"])
+    assert browser.js("return document.activeElement.name") == "separator"
+    browser.key("i", modifiers=["Alt", "Shift"])
+    assert browser.js("return document.querySelector('#export-iso input').checked")
+    browser.key("Escape")
+    assert browser.js("return !document.querySelector('#export-dialog').open")
+
+    raw_spectrum = download(browser, downloads, "spectrum-preview", "txt")
+    assert raw_spectrum.name == "cepa_averaged_over_time_from_2_to_2.txt"
+    assert len(raw_spectrum.read_text().splitlines()) == 2055
+    raw_light = download(browser, downloads, "light-preview", "csv", separator=";", include_iso=True)
+    assert raw_light.name == "cepa_lc_over_channel_1246.csv"
+    with raw_light.open() as stream:
+        rows = list(reader(stream, delimiter=";"))
+    assert rows[0] == ["time_in_isoformat", "MJD", "year", "I", "I_error", "V", "V_error",
+                       "LHC", "LHC_error", "RHC", "RHC_error"]
+    assert rows[2] == ["2021-05-07T21:21:02", "59341.8896065", "2021.3501427", "-0.0727500", "0.2172871",
+                       "0.1733500", "0.2235451", "-0.2461000", "0.2594278", "0.1006000", "0.3564679"]
+    api_calls = "return performance.getEntriesByType('resource').filter(e => e.name.includes('/api/')).length"
+    calls = browser.js(api_calls)
+    browser.js("""
+        const p = document.querySelector('#dynamic-spectrum-chart');
+        const {x, y} = p.data[0];
+        void Plotly.relayout(p, {'xaxis.range': [x[0], x[2]], 'yaxis.range': [y[1210], y[1280]]});
+    """)
+    assert_color_range(browser)
+    previous_light = browser.js("""
+        const p = document.querySelector('#light-curve-chart');
+        return [p.data[0].x, p.data[0].y, p._fullLayout.xaxis.range];
+    """)
+    map_zoom = browser.js("""
+        const p = document.querySelector('#dynamic-spectrum-chart');
+        return [p._fullLayout.xaxis.range, p._fullLayout.yaxis.range];
+    """)
+    browser.click("#connect-preview")
+    browser.until("""
+        const p = document.querySelector('#light-curve-chart');
+        return p.data[0].mode === 'markers+lines' && p.data[0].connectgaps === false &&
+               p.querySelector('path.js-line') && p.querySelector('path.point');
+    """, "Connected preview should draw line segments and markers")
+    assert browser.js("""
+        const p = document.querySelector('#light-curve-chart');
+        return [p.data[0].x, p.data[0].y, p._fullLayout.xaxis.range];
+    """) == previous_light
+    browser.click("#log-colors")
+    assert_color_range(browser, True)
+    assert browser.js("""
+        const p = document.querySelector('#dynamic-spectrum-chart');
+        return [p._fullLayout.xaxis.range, p._fullLayout.yaxis.range];
+    """) == map_zoom
+    assert_selected_sample(browser, "I", 1)
+    assert browser.js("""
+        const trace = document.querySelector('#dynamic-spectrum-chart').data[0];
+        return trace.z[0][0] < trace.zmin && trace.customdata[0][0] === 0 &&
+               trace.z[1245][1] < trace.zmin && trace.customdata[1245][1] < 0 && !trace.connectgaps;
+    """)
+    point = browser.heatmap_click()
+    browser.pointer([{"type": "pointerMove", "x": point[0] + 8, "y": point[1], "origin": "viewport"},
+                     {"type": "pointerMove", "x": point[0], "y": point[1], "origin": "viewport"}])
+    browser.until("""
+        const p = document.querySelector('#dynamic-spectrum-chart');
+        return p.querySelector('.hovertext')?.textContent.replace('−', '-').includes('Intensity: -0.07275');
+    """, "Log heatmap hover did not show the native negative sample")
+    screenshot("log-connected-previews")
+    browser.click('#dynamic-spectrum-chart .modebar-btn[data-attr="zoom"][data-val="out"]')
+    browser.until(f"""
+        const p = document.querySelector('#dynamic-spectrum-chart');
+        return p._fullLayout.xaxis.range[1] - p._fullLayout.xaxis.range[0] > {map_zoom[0][1] - map_zoom[0][0]};
+    """, "The Plotly zoom-out control did not expand the viewport")
+    assert_color_range(browser, True)
+    original_theme = browser.js("return document.documentElement.dataset.theme")
+    browser.theme("light" if original_theme == "dark" else "dark")
+    preview_background = "#fff" if original_theme == "dark" else "#1c1c1c"
+    browser.until(f"""
+        return document.querySelector('#light-curve-chart').layout.paper_bgcolor === '{preview_background}'
+    """, "The connected preview did not adopt the theme")
+    assert browser.js(api_calls) == calls
+    after_spectrum = download(browser, downloads, "spectrum-preview", "txt")
+    after_light = download(browser, downloads, "light-preview", "csv", separator=";", include_iso=True)
+    assert after_spectrum.read_bytes() == raw_spectrum.read_bytes()
+    assert after_light.read_bytes() == raw_light.read_bytes()
+    browser.click("#connect-preview")
+    browser.until("""
+        const p = document.querySelector('#light-curve-chart');
+        return p.data[0].mode === 'markers' && !p.querySelector('path.js-line') && p.querySelector('path.point');
+    """, "Disconnecting the preview should keep the markers")
+
+    browser.js("""
+        const select = document.querySelector('#polarization');
+        select.value = 'V';
+        select.dispatchEvent(new Event('change'));
+    """)
+    assert_selected_sample(browser, "V", 1)
+    assert_color_range(browser, True)
+    browser.click("#log-colors")
+    assert_color_range(browser)
+    browser.js("""
+        const palette = document.querySelector('#color-palette');
+        palette.value = 'Thermal';
+        palette.dispatchEvent(new Event('change'));
+    """)
+    browser.until("""
+        return document.querySelector('#dynamic-spectrum-chart').data[0].colorscale[0][1] === 'rgb(0,0,50)';
+    """, "The Thermal palette did not change the renderer")
+    browser.js("""
+        const p = document.querySelector('#dynamic-spectrum-chart');
+        const x = p.data[0].x.at(-1);
+        void Plotly.relayout(p, {'xaxis.range': [x + 100, x + 120]});
+    """)
+    assert_color_range(browser)
+    browser.click("#log-colors")
+    assert_color_range(browser, True)
+    browser.click("#log-colors")
+    browser.click("#reset-zoom")
+    assert_color_range(browser)
+    screenshot("linear-thermal")
+
+    browser.heatmap_click(column=0, button=2)
+    browser.key("Right")
+    assert_selected_sample(browser, "V", 1)
+    browser.key("Escape")
+    assert browser.js("return document.querySelector('#dynamic-menu').hidden")
+    browser.key("Right")
+    assert_selected_sample(browser, "V", 2)
+    browser.key("Right", repeat=2)
+    assert_selected_sample(browser, "V", 4)
+    browser.key("Right")
+    assert_selected_sample(browser, "V", 0)
+    browser.key("Right", modifiers=["Shift"])
+    assert_selected_sample(browser, "V", 0)
+    browser.key("Up")
+    browser.until("return document.querySelector('#channel-readout').textContent.startsWith('Channel 1247 ·')",
+                  "Arrow Up should advance one channel")
+    browser.key("d")
+    browser.key("g")
+    browser.key("l")
+    browser.key("p")
+    browser.until("""
+        const p = document.querySelector('#dynamic-spectrum-chart');
+        const {xaxis, yaxis} = p._fullLayout;
+        const bins = p.calcdata[0][0];
+        return xaxis.range.join() === [bins.x[0], bins.x[1]].join() &&
+               yaxis.range.join() === [bins.y[1246], bins.y[1247]].join();
+    """, "Range shortcuts did not zoom to the selected cell")
+    browser.key("Down")
+    assert_selected_sample(browser, "V", 0)
+    assert browser.js("return document.querySelector('#channel-readout').textContent.startsWith('Channel 1247 ·')")
+    browser.key("b")
+    browser.until("return document.querySelector('#dynamic-spectrum-chart').layout.yaxis.autorange",
+                  "B did not restore the full heat map range")
+    assert_color_range(browser)
+    browser.click("#open-help")
+    browser.until("return document.querySelector('#shortcut-help[open]').textContent.includes('Ctrl+Alt+H')",
+                  "Shortcut reference is missing the welcome mapping")
+    screenshot("keyboard-shortcuts")
+    browser.key("Right")
+    browser.key("h", modifiers=["Control", "Alt"])
+    assert browser.js("return !document.querySelector('#workspace').hidden")
+    assert_selected_sample(browser, "V", 0)
+    browser.key("Escape")
+    browser.js("""
+        const field = document.createElement('input');
+        field.id = 'typing-test';
+        document.querySelector('#workspace').prepend(field);
+        field.focus();
+    """)
+    browser.key("b")
+    browser.key("l")
+    browser.key("Right")
+    assert browser.js("return document.querySelector('#typing-test').value") == "bl"
+    assert_selected_sample(browser, "V", 0)
+    browser.js("document.querySelector('#typing-test').remove()")
+    browser.key("h", modifiers=["Control", "Alt"])
+    browser.until("return !document.querySelector('#welcome').hidden", "Welcome shortcut did not switch screens")
+    browser.click("#resume-workspace")
+    assert_selected_sample(browser, "V", 0)
+
+    browser.zoom_channel()
+    assert_color_range(browser)
+    channel_zoom = browser.js("return document.querySelector('#dynamic-spectrum-chart')._fullLayout.yaxis.range")
+    for column, channel in [(1, 1245), (2, 1246)]:
+        for kind in ("spectrum", "light"):
+            browser.heatmap_click(column, channel, button=2)
+            browser.click(f'#dynamic-menu [data-add="{kind}"]')
+            name = "Single Spectrum View" if kind == "spectrum" else "Light Curve View"
+            browser.until(f"return document.querySelector('#workspace-action').textContent.includes('Curve added to {name}.')",
+                          f"{name} did not receive the selected curve")
+    assert browser.js("return document.querySelector('#dynamic-spectrum-chart')._fullLayout.yaxis.range") == channel_zoom
+    browser.click("#tab-spectrum")
+    spectra = browser.js("return document.querySelector('#spectrum-workspace-chart').data.map(trace => trace.name)")
+    assert [name.split(" · ")[0] for name in spectra] == [path.name for path in SAMPLES[1:3]], spectra
+    files = download(browser, downloads, "spectrum", "csv")
+    assert files.name == "spectra.zip", files.name
+    with ZipFile(files) as bundle:
+        assert bundle.namelist() == [f"{SAMPLES[i].stem}_ascii.csv" for i in (1, 2)]
+        assert bundle.read(bundle.namelist()[0]).splitlines()[0].startswith(b"channel,V_lsr (km/s),I,")
+    assert_cancel_zoom(browser)
+    browser.js("document.querySelector('#tab-spectrum').focus()")
+    browser.key("Right")
+    browser.until("return document.querySelector('#tab-light').getAttribute('aria-selected') === 'true'",
+                  "A focused tab should handle horizontal arrows")
+    browser.key("Up")
+    assert browser.js("return document.activeElement.id") == "tab-spectrum"
+    browser.key("Down")
+    assert browser.js("return document.activeElement.id") == "tab-light"
+    browser.js("""
+        const p = document.querySelector('#light-workspace-chart');
+        const {x} = p.data[0];
+        void Plotly.relayout(p, {'xaxis.range': [x[0], x[3]]});
+    """)
+    light_zoom = browser.js("return document.querySelector('#light-workspace-chart')._fullLayout.xaxis.range")
+    browser.click("#light-workspace-tools [data-connect]")
+    browser.until("""
+        const p = document.querySelector('#light-workspace-chart');
+        return p.data.length === 2 && p.data.every(trace => trace.mode === 'markers+lines') &&
+               p.querySelectorAll('.scatterlayer path.js-line').length === 2;
+    """, "Connected workspace should draw both curves")
+    assert browser.js("return document.querySelector('#light-workspace-chart')._fullLayout.xaxis.range") == light_zoom
+    browser.theme("dark")
+    screenshot("light-curve-workspace")
+    files = download(browser, downloads, "light", "txt")
+    assert files.name == "light-curves.zip", files.name
+    with ZipFile(files) as bundle:
+        assert bundle.namelist() == ["cepa_lc_over_channel_1246.txt", "cepa_lc_over_channel_1247.txt"]
+        assert len(bundle.read(bundle.namelist()[0]).splitlines()) == 12
+    browser.click("#tab-dynamic")
+    assert_selected_sample(browser, "V", 0)
+    assert not browser.js("return document.querySelector('#connect-preview').checked")
+    browser.click("#tab-properties")
+    browser.js("""
+        document.activeElement.blur();
+        const row = document.querySelector('#header-table-container tr');
+        const range = document.createRange();
+        range.selectNodeContents(row);
+        getSelection().removeAllRanges();
+        getSelection().addRange(range);
+    """)
+    browser.key("c", modifiers=["Control"])
+    browser.js("""
+        const field = document.createElement('textarea');
+        field.id = 'paste-test';
+        document.querySelector('#header-table-container').prepend(field);
+        field.focus();
+    """)
+    browser.key("v", modifiers=["Control"])
+    assert "\t" in browser.js("return document.querySelector('#paste-test').value")
+    browser.js("document.querySelector('#paste-test').remove()")
+    browser.key("Right")
+    assert browser.js("return document.querySelector('#active-filename-badge').textContent") == SAMPLES[0].name
+    browser.click("form[action$='/close_dataset'] button")
+    print("Firefox passed Phase 1D legends, viewport colors, connected curves, shortcuts and native file downloads")
+
+
+def assert_cancel_zoom(browser):
+    p = "document.querySelector('#spectrum-workspace-chart')"
+    x, y = browser.js(f"""
+        const plot = {p};
+        const drag = plot.querySelector('.nsewdrag').getBoundingClientRect();
+        return [Math.round(drag.left + drag.width / 4), Math.round(drag.top + drag.height / 4)];
+    """)
+    initial = browser.js(f"return {p}._fullLayout.xaxis.range")
+    browser.pointer([
+        {"type": "pointerMove", "x": x, "y": y, "origin": "viewport"},
+        {"type": "pointerDown", "button": 0},
+        {"type": "pointerMove", "x": x + 120, "y": y + 100, "duration": 200, "origin": "viewport"},
+    ])
+    browser.until(f"return !!{p}.querySelector('.zoombox')", "The pointer did not draw a box zoom")
+    browser.key("Escape")
+    browser.until(f"return !{p}.querySelector('.zoombox')", "Escape did not cancel the box zoom")
+    browser.pointer([{"type": "pointerUp", "button": 0}])
+    assert browser.js(f"return {p}._fullLayout.xaxis.range") == initial
 
 
 def main():
@@ -451,6 +860,8 @@ def main():
         root = Path(work)
         profile = root / "profile"
         profile.mkdir()
+        downloads = root / "downloads"
+        downloads.mkdir()
         (profile / "user.js").write_text(f"""
 user_pref("marionette.port", {browser_port});
 user_pref("network.proxy.type", 1);
@@ -460,6 +871,10 @@ user_pref("network.proxy.ssl", "127.0.0.1");
 user_pref("network.proxy.ssl_port", 1);
 user_pref("network.proxy.no_proxies_on", "localhost, 127.0.0.1");
 user_pref("network.trr.mode", 5);
+user_pref("browser.download.folderList", 2);
+user_pref("browser.download.dir", {json.dumps(str(downloads))});
+user_pref("browser.download.useDownloadDir", true);
+user_pref("browser.helperApps.neverAsk.saveToDisk", "text/plain,text/csv,application/zip");
 """)
         bad = root / "invalid.fits"
         bad.write_bytes(b"not FITS")
@@ -486,6 +901,7 @@ with fits.open(argv[1]) as hdus:
                     browser = Browser(channel)
                     smoke(browser, url, screenshots, bad)
                     smoke_object_labels(browser, alias)
+                    smoke_phase_1d(browser, downloads, screenshots)
                     browser.command("WebDriver:DeleteSession")
 
         # A separate seed server exercises the CLI-equivalent initial FITS path.
@@ -499,7 +915,7 @@ with fits.open(argv[1]) as hdus:
 
             page = wait_for(seed_page, "CLI seed viewer failed to start")
             assert b"data-dataset-url=\"/api/datasets/" in page
-            assert b'class="welcome"' not in page
+            assert b'id="welcome" hidden' in page
 
 
 if __name__ == "__main__":
