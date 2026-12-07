@@ -7,7 +7,6 @@ class LinePlot {
         this.hidden = new Set();
         this.frame = new PlotFrame(node, {
             headerHeight: (width, height) => this.legendHeight(width, height),
-            headerClick: point => this.toggleTrace(point),
             paint: frame => this.paint(frame),
             overlay: (frame, ink) => this.drawMarker(frame, ink),
             hover: point => this.hover(point),
@@ -17,11 +16,24 @@ class LinePlot {
             },
             error: options.error,
         });
+        if (options.toggleLegend) {
+            this.legendControls = document.createElement("div");
+            this.legendControls.className = "plot-legend";
+            this.legendControls.setAttribute("role", "group");
+            this.legendControls.setAttribute("aria-label", "Curve visibility");
+            this.legendControls.addEventListener("click", event => {
+                const button = event.target.closest("button");
+                if (button) this.toggleTrace(button.dataset.traceId);
+            }, {signal: this.frame.abort.signal});
+            this.legendButtons = new Map();
+            node.append(this.legendControls);
+        }
     }
 
-    setData(traces, labels, showLegend) {
+    setData(traces, labels, showLegend, selection) {
         this.traces = traces;
         this.showLegend = showLegend;
+        this.selection = selection;
         this.hidden = new Set(traces.filter(trace => this.hidden.has(trace.id)).map(trace => trace.id));
         this.fit(labels);
     }
@@ -33,15 +45,18 @@ class LinePlot {
             const {x, y, error} = trace;
             xMin = Math.min(xMin, x[0]);
             xMax = Math.max(xMax, x.at(-1));
-            for (let i = 0; i < y.length; i++) {
+            const [first, last] = this.selection?.indices ?? [0, y.length - 1];
+            for (let i = first; i <= last; i++) {
                 if (!Number.isFinite(y[i])) continue;
                 const spread = Number.isFinite(error?.[i]) ? error[i] : 0;
                 yMin = Math.min(yMin, Math.max(-Number.MAX_VALUE, y[i] - spread));
                 yMax = Math.max(yMax, Math.min(Number.MAX_VALUE, y[i] + spread));
             }
         }
+        const selectedX = this.selection?.range;
+        this.frame.limits.x = selectedX;
         this.frame.setDefaults({
-            x: Number.isFinite(xMin) ? plotGeometry.expand([xMin, xMax], xMin === xMax ? 0 : 0.035) : [0, 1],
+            x: selectedX ?? (Number.isFinite(xMin) ? plotGeometry.expand([xMin, xMax], xMin === xMax ? 0 : 0.035) : [0, 1]),
             y: Number.isFinite(yMin) ? plotGeometry.expand([yMin, yMax]) : [0, 1],
         }, labels);
     }
@@ -58,34 +73,59 @@ class LinePlot {
 
     legendHeight(width, height) {
         this.legend = [];
-        if (!this.showLegend || !this.traces.length) return 28;
+        this.legendOverflow = 0;
+        if (!this.showLegend || !this.traces.length) {
+            this.updateLegendControls();
+            return 32;
+        }
         const ctx = this.frame.ink;
         ctx.font = "11px system-ui, sans-serif";
         const maxWidth = Math.max(50, width - 34);
-        const maxRows = Math.max(1, Math.floor((height / 3 - 25) / 17));
-        let right = width - 13;
+        const maxRows = Math.max(1, Math.floor((height / 3 - 32) / 20));
+        let x = 10;
         let row = 0;
         for (const trace of this.traces) {
             const boxWidth = Math.min(maxWidth, ctx.measureText(trace.name).width + 30);
-            if (right - boxWidth < 13) {
+            if (x + boxWidth > width - 10) {
                 row++;
-                right = width - 13;
+                x = 10;
             }
             if (row === maxRows) break;
-            const x = right - boxWidth;
-            this.legend.push({trace, x, y: 29 + row * 17, right});
-            right = x - 5;
+            const right = x + boxWidth;
+            this.legend.push({trace, x, y: 41 + row * 20, right});
+            x = right + 8;
         }
-        if (row === maxRows && maxRows > 0) this.legendOverflow = this.traces.length - this.legend.length;
-        else this.legendOverflow = 0;
-        return 41 + Math.min(row, maxRows - 1) * 17;
+        this.legendOverflow = this.traces.length - this.legend.length;
+        this.updateLegendControls();
+        return 32 + Math.min(row + 1, maxRows) * 20;
     }
 
-    toggleTrace(point) {
-        if (!this.options.toggleLegend) return;
-        const item = this.legend.find(({x, y, right}) => point.x >= x && point.x <= right && Math.abs(point.y - y) < 8);
-        if (!item) return;
-        const id = item.trace.id;
+    updateLegendControls() {
+        if (!this.legendControls) return;
+        const ids = new Set();
+        for (const {trace, x, y, right} of this.legend) {
+            ids.add(trace.id);
+            let button = this.legendButtons.get(trace.id);
+            if (!button) {
+                button = document.createElement("button");
+                button.type = "button";
+                button.dataset.traceId = trace.id;
+                this.legendButtons.set(trace.id, button);
+                this.legendControls.append(button);
+            }
+            button.title = trace.name;
+            button.setAttribute("aria-label", trace.name);
+            button.setAttribute("aria-pressed", String(!this.hidden.has(trace.id)));
+            button.style.cssText = `left:${x - 3}px;top:${y - 9}px;width:${right - x + 5}px`;
+        }
+        for (const [id, button] of this.legendButtons) {
+            if (ids.has(id)) continue;
+            button.remove();
+            this.legendButtons.delete(id);
+        }
+    }
+
+    toggleTrace(id) {
         if (this.hidden.has(id)) this.hidden.delete(id);
         else this.hidden.add(id);
         this.fit();
@@ -117,7 +157,16 @@ class LinePlot {
                 ctx.fill();
             }
             ctx.fillStyle = frame.colors.foreground;
-            ctx.fillText(trace.name, x + 24, y, right - x - 24);
+            const available = right - x - 24;
+            let label = trace.name;
+            if (ctx.measureText(label).width > available) {
+                const characters = Array.from(label);
+                do {
+                    characters.pop();
+                    label = characters.join("") + "…";
+                } while (characters.length && ctx.measureText(label).width > available);
+            }
+            ctx.fillText(label, x + 24, y);
         }
         ctx.globalAlpha = 1;
         if (this.legendOverflow) {
@@ -150,6 +199,8 @@ class LinePlot {
             ctx.stroke();
         }
         if (error) {
+            ctx.save();
+            ctx.globalAlpha = frame.errorOpacity;
             ctx.lineWidth = 1;
             ctx.beginPath();
             for (let i = first; i < end; i++) {
@@ -165,6 +216,7 @@ class LinePlot {
                 ctx.lineTo(px + 3, bottom);
             }
             ctx.stroke();
+            ctx.restore();
         }
         if (points) {
             ctx.beginPath();
@@ -222,8 +274,8 @@ class LinePlot {
         return [
             trace.name,
             trace.mjd ? `Time: ${trace.mjd[index]} MJD UTC` : `Velocity: ${trace.x[index]} km/s`,
-            `Intensity: ${trace.y[index]}`,
-            ...(Number.isFinite(trace.error?.[index]) ? [`RMS: ${trace.error[index]}`] : []),
+            `${trace.valueLabel ?? "Intensity"}: ${trace.y[index]}`,
+            ...(Number.isFinite(trace.error?.[index]) ? [`${trace.errorLabel ?? "RMS"}: ${trace.error[index]}`] : []),
         ];
     }
 
@@ -231,6 +283,7 @@ class LinePlot {
         this.frame.dispose();
         this.traces = [];
         this.legend = [];
+        this.legendButtons?.clear();
         this.marker = null;
     }
 }

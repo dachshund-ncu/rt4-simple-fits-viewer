@@ -7,8 +7,10 @@ from werkzeug.wsgi import wrap_file
 
 from ..datasets import ViewerError
 from ..main.routes import current_revision
+from .analysis import (average_estimate, averaged_spectrum, diagnostic_data, diagnostic_estimate, epoch_slice,
+                       integrated_light_curve, integration_estimate)
 from .binary import ARRAY_MEDIA_TYPE, array_packet
-from .exports import scientific_export, validate_selection
+from .exports import EXPORT_KINDS, export_estimate, scientific_export, validate_selection
 from .services import POLARIZATIONS, light_curve_data, matrix_data, observation, spectrum_data
 
 bp = Blueprint("api", __name__, url_prefix="/api/datasets/<dataset_id>/revisions/<revision>")
@@ -118,8 +120,11 @@ def dataset(dataset_id, revision):
         return dict(observations=observations,
                     dynamic_url=url_for("api.dynamic_spectrum", **links),
                     light_curve_url=url_for("api.light_curve", **links),
+                    average_url=url_for("api.average", **links),
+                    diagnostics_url=url_for("api.diagnostics", **links),
+                    integration_url=url_for("api.integration", **links),
                     export_urls={kind: url_for("api.export_data", kind=kind, **links)
-                                 for kind in ("spectrum-preview", "spectrum", "light")})
+                                 for kind in EXPORT_KINDS})
 
     label_bytes = sum(len(s.fits_original_fname) + len(s.isotime) + len(s.sourcename) for s in data._spectra)
     return science_response(dataset_id, revision, BASE + len(data.observation_ids) * 2048 + label_bytes * 32, manifest)
@@ -161,6 +166,34 @@ def light_curve(dataset_id, revision):
                           lambda: light_curve_data(data, velocity))
 
 
+@bp.get("/averaged-spectrum")
+def average(dataset_id, revision):
+    data = owned_dataset(dataset_id, revision)
+    start, stop = epoch_slice(data, request.args.get("first"), request.args.get("last"))
+    return array_response(dataset_id, revision, "average",
+                          BASE + average_estimate(data.max_channel_count, stop - start),
+                          lambda: averaged_spectrum(data, start, stop))
+
+
+@bp.get("/diagnostics")
+def diagnostics(dataset_id, revision):
+    data = owned_dataset(dataset_id, revision)
+    start, stop = epoch_slice(data, request.args.get("first"), request.args.get("last"))
+    return array_response(dataset_id, revision, "diagnostics", BASE + diagnostic_estimate(stop - start),
+                          lambda: diagnostic_data(data, start, stop))
+
+
+@bp.get("/integrated-light-curve")
+def integration(dataset_id, revision):
+    data = owned_dataset(dataset_id, revision)
+    start, stop = epoch_slice(data, request.args.get("first"), request.args.get("last"))
+    lower = request.args.get("lower", type=int)
+    upper = request.args.get("upper", type=int)
+    return array_response(dataset_id, revision, "integrated",
+                          BASE + integration_estimate(data.max_channel_count, stop - start),
+                          lambda: integrated_light_curve(data, start, stop, lower, upper))
+
+
 @bp.post("/exports/<kind>")
 def export_data(dataset_id, revision, kind):
     dataset = owned_dataset(dataset_id, revision)
@@ -173,19 +206,10 @@ def export_data(dataset_id, revision, kind):
         selection, extension, separator, include_iso = (options.get("selection"), options.get("format"),
                                                        options.get("separator", ","), options.get("include_iso", False))
         ids = validate_selection(kind, selection, extension, separator, include_iso)
-        if kind == "light":
-            width = dataset.common_channel_count
-            if any(not 1 <= channel <= width for channel in ids):
-                raise ViewerError("invalid_channel", f"Choose a channel from 1 to {width}.", 400)
-            largest = len(dataset.observation_ids)
-            rows = largest * len(ids)
-        else:
-            widths = [len(dataset.spectrum(obs).velocity_table) for obs in ids]
-            rows, largest = sum(widths), max(widths)
         # Fixed decimal formatting may expand finite doubles. One table is formatted
         # at a time; the final attachment/archive and its directory remain resident.
-        ticket.resize(memory=request_memory + (rows + 4 * largest) * 3320 + len(ids) * 4096)
-        stream, name, mime = scientific_export(dataset, kind, ids, extension, separator, include_iso)
+        ticket.resize(memory=request_memory + export_estimate(dataset, kind, ids))
+        stream, name, mime = scientific_export(dataset, kind, selection, extension, separator, include_iso)
         body = ReservedBody(stream, ticket)
         try:
             response = send_file(body, mimetype=mime, as_attachment=True, download_name=name, conditional=False)

@@ -13,7 +13,7 @@ const shortcutGroups = [
         {key: "p", label: "Set last epoch to the selection", action: "last-epoch"},
         {key: "d", label: "Set lower velocity to the selection", action: "lower-velocity"},
         {key: "g", label: "Set upper velocity to the selection", action: "upper-velocity"},
-        {key: "b", label: "Reset heat map range", action: "reset-range"},
+        {key: "b", label: "Restore full analysis bounds", action: "reset-range"},
     ]},
     {title: "Observation Properties", keys: [
         {key: "c", modifiers: "Control", alternate: "Meta", label: "Copy selected table cells", action: "copy"},

@@ -219,17 +219,20 @@ def verify_line_gaps(browser):
         plot.frame.setRange({x:[-0.5, 4.5], y:[-1, 1]});
         plot.frame.draw();
         const frame = plot.frame;
-        const painted = (x, y) => {
+        frame.ink.clearRect(0, 0, frame.width, frame.height);
+        plot.drawTrace(frame, plot.traces[0]);
+        const opacity = (x, y) => {
             const pixels = frame.ink.getImageData(Math.floor(frame.x.toPixel(x) * frame.scaleX) - 1,
                 Math.floor(frame.y.toPixel(y) * frame.scaleY) - 1, 3, 3).data;
-            return pixels.some((channel, i) => i % 4 === 0 && channel > 195 && pixels[i+1] < 30);
+            return Math.max(...pixels.filter((_, i) => i % 4 === 3));
         };
-        const result = [painted(0.5, 0), painted(2, 0), painted(4, 0.2)];
+        const result = [opacity(0.5, 0), opacity(2, 0), opacity(4, 0.2), opacity(4, 0.4)];
         plot.dispose();
         node.remove();
         return result;
     """)
-    assert observed == [True, False, True], observed
+    trace, gap, rms, outside = observed
+    assert 20 < rms < trace and gap == outside == 0, observed
 
 
 def verify_lifecycle(browser):
@@ -325,6 +328,7 @@ def main():
     parser.add_argument("--screenshots", type=Path)
     parser.add_argument("--device-pixel-ratio", type=float)
     parser.add_argument("--no-webgl", action="store_true")
+    parser.add_argument("--analysis", action="store_true", help="Run the scientific workflow checks")
     args = parser.parse_args()
     if args.screenshots:
         args.screenshots.mkdir(parents=True, exist_ok=True)
@@ -347,6 +351,15 @@ user_pref("network.trr.mode", 5);
             preferences += f'user_pref("layout.css.devPixelsPerPx", "{args.device_pixel_ratio}");\n'
         if args.no_webgl:
             preferences += 'user_pref("webgl.disabled", true);\n'
+        if args.analysis:
+            downloads = folder / "downloads"
+            downloads.mkdir()
+            preferences += f"""
+user_pref("browser.download.folderList", 2);
+user_pref("browser.download.dir", "{downloads}");
+user_pref("browser.download.useDownloadDir", true);
+user_pref("browser.helperApps.neverAsk.saveToDisk", "text/plain,text/csv,application/zip");
+"""
         (profile / "user.js").write_text(preferences)
         url = f"http://127.0.0.1:{port}/"
 
@@ -361,7 +374,12 @@ user_pref("network.trr.mode", 5);
         with process(server, folder / "server.log", ROOT), process(firefox, folder / "firefox.log", folder):
             with wait_for(connect, "Firefox startup", timeout=30) as channel:
                 channel.settimeout(30)
-                verify(Browser(channel), url, args.screenshots, args.device_pixel_ratio, not args.no_webgl)
+                browser = Browser(channel)
+                if args.analysis:
+                    import browser_analysis
+                    browser_analysis.verify(browser, url, args.screenshots, downloads, args.device_pixel_ratio)
+                else:
+                    verify(browser, url, args.screenshots, args.device_pixel_ratio, not args.no_webgl)
 
 
 if __name__ == "__main__":

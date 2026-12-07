@@ -12,7 +12,7 @@ function bindDownloads(selectionFor, signal) {
     document.querySelectorAll("[data-export]").forEach(button => button.addEventListener("click", () => {
         selection = selectionFor(button.dataset.export);
         if (!selection) return;
-        document.getElementById("export-iso").hidden = !selection.light;
+        document.getElementById("export-iso").hidden = !selection.timeSeries;
         error.textContent = "";
         dialog.showModal();
     }, {signal}));
@@ -33,7 +33,7 @@ function bindDownloads(selectionFor, signal) {
                 headers: {"Content-Type": "application/json"},
                 body: JSON.stringify({
                     format: format.value, separator: separator.value,
-                    include_iso: selection.light && iso.checked, selection: selection.values,
+                    include_iso: selection.timeSeries && iso.checked, selection: selection.values,
                 }),
                 signal: AbortSignal.any([signal, controller.signal]),
             });

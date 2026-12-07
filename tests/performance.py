@@ -102,6 +102,9 @@ def configure_server(port, trace_path, budget):
     timed(api, "array_packet", "binary_prepare")
     timed(api, "spectrum_data", "spectrum_compute")
     timed(api, "light_curve_data", "light_compute")
+    timed(api, "averaged_spectrum", "average_compute")
+    timed(api, "diagnostic_data", "diagnostics_compute")
+    timed(api, "integrated_light_curve", "integration_compute")
     timed(api, "scientific_export", "export_generate")
     timed(api, "jsonify", "json_serialize")
     admission = app.extensions["resources"]
@@ -494,7 +497,7 @@ return Boolean(map?.frame.rect && map.selectionGeometry() && map.x.length === ar
     light?.traces[0]?.points && light.traces[0].error && rt4Benchmark.frames.get('light-curve-chart')?.rendering);
 """
 
-def firefox_run(port, server, paths, count, folder, executable):
+def firefox_run(port, server, paths, count, folder, executable, actions=None):
     browser_port = free_port()
     profile = folder / "profile"
     profile.mkdir()
@@ -521,7 +524,7 @@ user_pref("network.trr.mode", 5);
             with wait_for(connect, "Firefox startup", timeout=30) as channel:
                 channel.settimeout(180)
                 browser = Browser(channel)
-                return browser_actions(browser, port, server, fox.pid, paths, count)
+                return (actions or browser_actions)(browser, port, server, fox.pid, paths, count)
         finally:
             fox.terminate()
             try:

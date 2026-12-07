@@ -67,3 +67,56 @@ test("rejects malformed, truncated and inconsistent packets", () => {
     for (const payload of corruptions) assert.throws(() => decode(payload, expected), /invalid/);
     assert.throws(() => decode(base, {...expected, revision: "old"}), /dataset changed/);
 });
+
+function analysisPacket(kind, fields, change = () => {}) {
+    let size = 0;
+    const arrays = fields.map(([name, count]) => {
+        const entry = {name, dtype: "<f8", shape: [count], offset: size};
+        size += count * 8;
+        return entry;
+    });
+    const data = {
+        observation_ids: ["a", "b"],
+        epoch_range: {first: {id: "a"}, last: {id: "b"}, first_epoch: 2, last_epoch: 3},
+    };
+    if (kind === "integrated") {
+        data.channel_bounds = [40, 45];
+        data.sampled_channels = [41, 44];
+    }
+    const header = {kind, version: 1, dataset_id: "dataset", revision: "revision",
+        byte_order: "little", layout: "C", missing: "nonfinite", arrays, data};
+    change(header);
+    const json = new TextEncoder().encode(JSON.stringify(header));
+    const start = Math.ceil((8 + json.length) / 8) * 8;
+    const buffer = new ArrayBuffer(start + size);
+    new Uint8Array(buffer).set([82, 84, 52, 66]);
+    new Uint8Array(buffer).set(json, 8);
+    const view = new DataView(buffer);
+    view.setUint32(4, json.length, true);
+    for (let offset = 0; offset < size; offset += 8) view.setFloat64(start + offset, offset / 8 + 0.125, true);
+    return buffer;
+}
+
+for (const kind of ["average", "diagnostics", "integrated"]) {
+    test(`validates ${kind} dimensions, revision and explicit scientific range`, () => {
+        const polarizations = ["I", "V", "LHC", "RHC"];
+        const fields = kind === "average" ? [["velocity", 3]] : [["mjd", 2]];
+        if (kind !== "diagnostics") fields.push(...polarizations.map(pol => [`amplitude.${pol}`, kind === "average" ? 3 : 2]));
+        fields.push(...polarizations.map(pol => [`rms.${pol}`, kind === "average" ? 1 : 2]));
+        if (kind === "diagnostics") fields.push(["tsys", 2]);
+        if (kind === "integrated") fields.push(["velocity_start", 2], ["velocity_end", 2]);
+        const range = {...expected, kind, firstEpoch: 2, lastEpoch: 3, lower: 40, upper: 45};
+        const packet = analysisPacket(kind, fields);
+        const data = decode(packet, range);
+        assert.deepEqual(data.observation_ids, ["a", "b"]);
+        assert.equal(data.rms.I.length, kind === "average" ? 1 : 2);
+        assert.equal((data.velocity ?? data.mjd)[0], 0.125);
+        assert.throws(() => decode(packet.slice(0, -1), range), /invalid/);
+        assert.throws(() => decode(packet, {...range, revision: "expired"}), /dataset changed/);
+        assert.throws(() => decode(packet, {...range, firstEpoch: 1}), /invalid/);
+        assert.throws(() => decode(analysisPacket(kind, fields, header => {
+            header.arrays.at(-1).shape = [fields.at(-1)[1] + 1];
+        }), range), /invalid/);
+        if (kind === "integrated") assert.throws(() => decode(packet, {...range, upper: 46}), /invalid/);
+    });
+}

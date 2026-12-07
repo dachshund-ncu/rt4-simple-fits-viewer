@@ -365,6 +365,16 @@ def smoke(browser, url, screenshots, bad_file):
         return Math.abs(g.scientificPlot.frame.width - g.clientWidth) <= 2 && g.clientWidth > 900;
     """, "Single spectrum did not resize to its tab")
     assert browser.js("return document.querySelector('#spectrum-workspace-chart').scientificPlot.traces.map(trace => trace.name.split(' · ').at(-1)).join()") == "I,I,V"
+    browser.js("document.querySelector('#spectrum-workspace-chart .plot-legend button').focus()")
+    browser.key(" ")
+    browser.until("""
+        const button = document.activeElement;
+        const plot = document.querySelector('#spectrum-workspace-chart').scientificPlot;
+        return button.matches('.plot-legend button[aria-pressed=false]') && plot.hidden.has(button.dataset.traceId);
+    """, "Keyboard activation did not hide the focused curve")
+    browser.key(" ")
+    browser.until("return document.activeElement.matches('.plot-legend button[aria-pressed=true]')",
+                  "Keyboard activation did not restore the focused curve")
     browser.click("#spectrum-workspace-tools [data-legend]")
     browser.until("return document.querySelector('#spectrum-workspace-chart').scientificPlot.legend.length === 0", "Legend toggle did not hide the legend")
     browser.click("#spectrum-workspace-tools [data-remove]")
@@ -411,6 +421,23 @@ def smoke(browser, url, screenshots, bad_file):
                Math.abs(g.scientificPlot.frame.width - g.clientWidth) <= 2;
     """, "Narrow viewport overflowed or did not resize chart")
     assert_selected_sample(browser, "V", 1)
+    browser.command("WebDriver:SetWindowRect", width=500, height=900)
+    browser.until("""
+        const node = document.getElementById('dynamic-spectrum-chart');
+        return innerWidth <= 500 && document.documentElement.scrollWidth <= innerWidth &&
+            node.scientificPlot.frame.width === node.clientWidth;
+    """, "Phone-width layout overflowed or did not resize the heatmap")
+    browser.click("#range-menu summary")
+    browser.until("""
+        const menu = document.getElementById('range-menu');
+        const items = menu.querySelector('div');
+        const rect = items.getBoundingClientRect();
+        return menu.open && items.style.left && rect.left >= 0 && rect.right <= innerWidth &&
+            rect.top >= 0 && rect.bottom <= innerHeight;
+    """, "The analysis bounds menu did not fit the narrow viewport")
+    screenshot("narrow-analysis-bounds")
+    browser.key("Escape")
+    assert browser.js("return document.activeElement.matches('#range-menu summary')")
 
     old = browser.js("return document.querySelector('#viewer').dataset.datasetUrl")
     browser.click("#open-loader")
@@ -643,6 +670,7 @@ def smoke_phase_1d(browser, downloads, screenshots):
         const [trace] = p.traces;
         return trace.connected && trace.points && trace.error && p.frame.canvas.width > 1;
     """, "Connected preview should draw line segments and markers")
+    assert_rms_style(browser)
     assert browser.js("""
         const p = document.querySelector('#light-curve-chart').scientificPlot;
         return [[...p.traces[0].x], [...p.traces[0].y], p.frame.range.x];
@@ -679,6 +707,7 @@ def smoke_phase_1d(browser, downloads, screenshots):
     browser.until(f"""
         return document.querySelector('#light-curve-chart').scientificPlot.frame.colors.surface === '{preview_background}'
     """, "The connected preview did not adopt the theme")
+    assert_rms_style(browser)
     assert browser.js(api_calls) == calls
     after_spectrum = download(browser, downloads, "spectrum-preview", "txt")
     after_light = download(browser, downloads, "light-preview", "csv", separator=";", include_iso=True)
@@ -745,6 +774,7 @@ def smoke_phase_1d(browser, downloads, screenshots):
         return p.frame.range.x.join() === [p.xEdges[0], p.xEdges[1]].join() &&
                p.frame.range.y.join() === [p.yEdges[1246], p.yEdges[1247]].join();
     """, "Range shortcuts did not zoom to the selected cell")
+    assert_scientific_bounds(browser)
     browser.key("Down")
     assert_selected_sample(browser, "V", 0)
     assert browser.js("return document.querySelector('#channel-readout').textContent.startsWith('Channel 1247 ·')")
@@ -851,6 +881,94 @@ def smoke_phase_1d(browser, downloads, screenshots):
     assert browser.js("return document.querySelector('#active-filename-badge').textContent") == SAMPLES[0].name
     browser.click("form[action$='/close_dataset'] button")
     print("Firefox passed Phase 1D legends, viewport colors, connected curves, shortcuts and native file downloads")
+
+
+def assert_rms_style(browser):
+    assert browser.js("""
+        const plot = document.getElementById('light-curve-chart').scientificPlot;
+        const {frame} = plot;
+        const {ink} = frame;
+        const strokes = [];
+        ink.stroke = function () {
+            strokes.push(this.globalAlpha);
+            return CanvasRenderingContext2D.prototype.stroke.call(this);
+        };
+        try {
+            plot.drawTrace(frame, plot.traces[0]);
+        } finally {
+            delete ink.stroke;
+        }
+        return strokes.length === 2 && strokes[0] === 1 && strokes[1] > .4 && strokes[1] < .65 &&
+            ink.globalAlpha === 1;
+    """), "Connected light curves should draw subdued RMS bars independently of the trace"
+
+
+def assert_scientific_bounds(browser):
+    bounds = "return document.getElementById('scientific-range').textContent"
+    selected = browser.js(bounds)
+    assert selected == "Epochs 1–1 · Channels 1247–1247"
+    assert browser.js("""
+        const chart = id => document.getElementById(id).scientificPlot;
+        const map = chart('dynamic-spectrum-chart').frame;
+        const light = chart('light-curve-chart');
+        const scope = light.selection.indices;
+        return light.frame.range.x.join() === map.range.x.join() &&
+            chart('spectrum-chart').frame.range.x.join() === map.range.y.join() &&
+            scope.join() === '0,0' && light.traces[0].x.length === 5 &&
+            document.getElementById('average-channels').disabled;
+    """)
+    browser.js("""
+        const node = document.getElementById('dynamic-spectrum-chart');
+        const bounds = node.getBoundingClientRect();
+        const {left, top, right, bottom} = node.scientificPlot.frame.rect;
+        const options = {clientX: bounds.left + (left + right) / 2,
+            clientY: bounds.top + (top + bottom) / 2, deltaY: -120, cancelable: true};
+        if (!node.dispatchEvent(new WheelEvent('wheel', {...options, ctrlKey: true}))) {
+            throw new Error('The plot intercepted browser zoom');
+        }
+        if (node.dispatchEvent(new WheelEvent('wheel', options))) {
+            throw new Error('The plot did not handle wheel zoom');
+        }
+    """)
+    assert browser.js("""
+        const map = document.getElementById('dynamic-spectrum-chart').scientificPlot.frame;
+        return ['x', 'y'].every(axis => map.range[axis][0] > map.defaults[axis][0] &&
+            map.range[axis][1] < map.defaults[axis][1]);
+    """)
+    assert browser.js(bounds) == selected
+    browser.click('#dynamic-spectrum-chart [data-plot-action="reset"]')
+    assert browser.js("""
+        const chart = id => document.getElementById(id).scientificPlot.frame;
+        const map = chart('dynamic-spectrum-chart');
+        return ['x', 'y'].every(axis => map.range[axis].join() === map.defaults[axis].join()) &&
+            chart('light-curve-chart').range.x.join() === map.range.x.join() &&
+            chart('spectrum-chart').range.x.join() === map.range.y.join();
+    """)
+    assert browser.js(bounds) == selected
+    browser.click('#dynamic-spectrum-chart [data-plot-action="zoom"]')
+    start, finish = browser.js("""
+        const node = document.getElementById('dynamic-spectrum-chart');
+        const bounds = node.getBoundingClientRect();
+        const {left, top, right, bottom} = node.scientificPlot.frame.rect;
+        return [.25, .75].map(fraction => [Math.round(bounds.left + left + fraction * (right - left)),
+            Math.round(bounds.top + top + fraction * (bottom - top))]);
+    """)
+    browser.pointer([
+        {"type": "pointerMove", "x": start[0], "y": start[1], "origin": "viewport"},
+        {"type": "pointerDown", "button": 0},
+        {"type": "pointerMove", "duration": 120, "x": finish[0], "y": finish[1], "origin": "viewport"},
+        {"type": "pointerUp", "button": 0},
+    ])
+    assert browser.js("""
+        const chart = id => document.getElementById(id).scientificPlot.frame;
+        const map = chart('dynamic-spectrum-chart');
+        return ['x', 'y'].every(axis => map.range[axis][0] > map.defaults[axis][0] &&
+            map.range[axis][1] < map.defaults[axis][1]) &&
+            chart('light-curve-chart').range.x.join() === map.range.x.join() &&
+            chart('spectrum-chart').range.x.join() === map.range.y.join();
+    """)
+    browser.click("#reset-zoom")
+    assert browser.js(bounds) == selected
 
 
 def assert_cancel_zoom(browser):

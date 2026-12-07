@@ -20,6 +20,15 @@ async function startViewer(url) {
         node: byId(`${key}-workspace-chart`), tools: byId(`${key}-workspace-tools`),
         curves: [], requests: new Set(), generation: 0, dirty: true,
     }]));
+    const diagnostics = {
+        rms: {node: byId("diagnostic-rms-chart")},
+        tsys: {node: byId("diagnostic-tsys-chart")},
+        integrated: {node: byId("diagnostic-integrated-chart")},
+    };
+    const diagnosticPol = byId("diagnostic-polarization");
+    const connectDiagnostics = byId("connect-diagnostics");
+    const diagnosticsStatus = byId("diagnostics-status");
+    let diagnosticRange;
     const state = {
         dataset: null, observations: new Map(), id: null, polarization: "I", velocity: null,
         channel: null, epochRange: null, velocityRange: null,
@@ -33,6 +42,7 @@ async function startViewer(url) {
     const actionStatus = byId("workspace-action");
     const workspacePanel = byId("workspace");
     const rangeMenu = byId("range-menu");
+    const rangeSummary = rangeMenu.querySelector("summary");
     const logColors = byId("log-colors");
     const colorPalette = byId("color-palette");
     const connectPreview = byId("connect-preview");
@@ -40,7 +50,7 @@ async function startViewer(url) {
     let nextCurveId = 0;
     let cachedMatrix = null;
     let colorTimer;
-    const allPlots = [...Object.values(plots), ...Object.values(workspaces)];
+    const allPlots = [...Object.values(plots), ...Object.values(workspaces), ...Object.values(diagnostics)];
 
     window.addEventListener("pagehide", () => {
         lifetime.abort();
@@ -75,9 +85,11 @@ async function startViewer(url) {
             panel.toggleAttribute("data-active", panel.dataset.panel === view));
         byId("polarization").parentElement.hidden = view !== "dynamic";
         reset.hidden = view === "properties";
+        reset.title = view === "dynamic" ? "Fit the selected bounds in the linked plots" : "Fit the plots in this view";
         closeMenu();
         rangeMenu.open = false;
         if (workspaces[view]) renderWorkspace(view);
+        if (view === "diagnostics" && state.dataset) loadDiagnostics();
     }
 
     tabs.forEach(tab => on(tab, "click", () => selectView(tab)));
@@ -104,23 +116,33 @@ async function startViewer(url) {
     }, signal);
 
     on(reset, "click", () => {
-        const workspace = workspaces[panels.dataset.view];
-        const linked = !workspace && applySelectionBounds();
-        for (const plot of workspace ? [workspace] : [plots.spectrum, plots.light]) {
-            if (plot.ready) plot.chart.frame.setRange(linked ? {y: null} : {x: null, y: null});
+        if (panels.dataset.view === "diagnostics") {
+            for (const plot of Object.values(diagnostics)) plot.chart?.frame.reset();
+            return;
         }
+        const workspace = workspaces[panels.dataset.view];
+        for (const plot of workspace ? [workspace] : Object.values(plots)) plot.chart?.frame.reset();
     });
 
     bindDownloads(key => {
         if (!state.dataset) return null;
+        const epochs = data => ({first: data.epoch_range.first.id, last: data.epoch_range.last.id});
         const values = {
             "spectrum-preview": () => [state.id],
             "light-preview": () => [plots.light.data.channel],
-            spectrum: () => workspaces.spectrum.curves.map(curve => curve.data.observation.id),
+            spectrum: () => workspaces.spectrum.curves.map(({data}) => data.observation?.id ?? epochs(data)),
             light: () => workspaces.light.curves.map(curve => curve.data.channel),
+            rms: () => [epochs(diagnostics.rms.data)],
+            tsys: () => [epochs(diagnostics.tsys.data)],
+            diagnostics: () => [epochs(diagnostics.rms.data)],
+            integrated: () => {
+                const data = diagnostics.integrated.data;
+                const [lower, upper] = data.channel_bounds;
+                return [{...epochs(data), lower, upper}];
+            },
         }[key]();
-        const light = key.startsWith("light");
-        return {url: state.dataset.export_urls[light ? "light" : key], light, values};
+        const kind = key === "light-preview" ? "light" : key;
+        return {url: state.dataset.export_urls[kind], timeSeries: !kind.startsWith("spectrum"), values};
     }, signal);
 
     function failureText(error) {
@@ -207,6 +229,7 @@ async function startViewer(url) {
             if (!plot.ready || plot.node.hidden || !plot.data) continue;
             plot.chart.setMarker(selectionMarker(key, plot.data));
         }
+        updateDiagnosticMarkers();
     }
 
     on(document, "viewer-theme", () => {
@@ -262,7 +285,8 @@ async function startViewer(url) {
 
     function setPlotControls(key, enabled) {
         if (key === "dynamic") {
-            for (const control of [logColors, colorPalette, ...rangeMenu.querySelectorAll("button")]) {
+            for (const control of [logColors, colorPalette, byId("average-epochs"), byId("integrate-interval"),
+                ...rangeMenu.querySelectorAll("button")]) {
                 control.disabled = !enabled;
             }
         } else {
@@ -292,12 +316,135 @@ async function startViewer(url) {
 
     const canvasVelocity = {title: "Radio velocity (km/s)"};
 
+    function diagnosticTrace(data, values, name, color, valueLabel, connected) {
+        const x = state.separateEpochs ? Float64Array.from(data.observation_ids,
+            id => state.observations.get(id).ordinal) : data.mjd;
+        return {id: name, name, x, y: values, mjd: data.mjd, points: true, connected, color, valueLabel};
+    }
+
+    function updateDiagnosticMarkers() {
+        for (const plot of Object.values(diagnostics)) {
+            if (!plot.chart || !plot.data) continue;
+            const index = state.observations.get(state.id).ordinal - plot.data.epoch_range.first_epoch;
+            const trace = plot.chart.traces[0];
+            plot.chart.setMarker(index < 0 || index >= plot.data.observation_ids.length || !trace
+                ? null : {x: trace.x[index], y: trace.y[index]});
+        }
+    }
+
+    function drawDiagnostic(plot, trace, label) {
+        plot.chart ??= new LinePlot(plot.node, {
+            click: index => selectObservation(plot.data.observation_ids[index]),
+            error: error => { diagnosticsStatus.textContent = failureText(error); },
+        });
+        plot.node.scientificPlot = plot.chart;
+        plot.chart.setData([trace], {x: canvasTimeAxis(), y: {title: label}}, true);
+    }
+
+    function drawDiagnostics() {
+        const pol = diagnosticPol.value;
+        const colors = traceColors();
+        const data = diagnostics.rms.data;
+        const connect = connectDiagnostics.checked;
+        if (data) {
+            const rmsUnit = data.mixed_units ? "RMS (mixed FITS units)" : amplitudeLabel(data).replace("Amplitude", "RMS");
+            const temperature = diagnosticTrace(data, data.tsys, "Tsys", colors.I, "Tsys (K)", connect);
+            const rms = diagnosticTrace(data, data.rms[pol], `RMS · ${pol}`, colors[pol], rmsUnit, connect && !data.mixed_units);
+            drawDiagnostic(diagnostics.rms, rms, rmsUnit);
+            drawDiagnostic(diagnostics.tsys, temperature, "Tsys (K)");
+        }
+        const integrated = diagnostics.integrated.data;
+        if (integrated) {
+            const unit = integrated.integrated_unit ?? "amplitude unit undeclared × km/s";
+            const label = `Integrated intensity (${unit})`;
+            const trace = diagnosticTrace(integrated, integrated.amplitude[pol], `Integrated · ${pol}`, colors[pol], label, connect);
+            drawDiagnostic(diagnostics.integrated, {...trace, error: integrated.rms[pol], errorLabel: "Integrated RMS"}, label);
+        }
+        updateDiagnosticMarkers();
+    }
+
+    async function loadDiagnostics() {
+        const {endpoint, ...epochs} = selectedEpochRange();
+        const range = `${endpoint.first}:${endpoint.last}`;
+        if (diagnosticRange === range) return;
+        diagnosticRange = range;
+        diagnostics.rms.request?.abort();
+        const controller = diagnostics.rms.request = new AbortController();
+        const requestSignal = AbortSignal.any([signal, controller.signal]);
+        const target = new URL(state.dataset.diagnostics_url, location.href);
+        target.search = new URLSearchParams(endpoint);
+        diagnosticsStatus.textContent = "Loading observation diagnostics…";
+        try {
+            const data = await scienceArrays.read(target, {
+                kind: "diagnostics", datasetId: state.dataset.dataset_id, revision: state.dataset.revision, ...epochs,
+            }, requestSignal);
+            if (requestSignal.aborted) return;
+            diagnostics.rms.data = diagnostics.tsys.data = data;
+            for (const kind of ["rms", "tsys", "diagnostics"]) {
+                document.querySelector(`[data-export="${kind}"]`).disabled = false;
+            }
+            byId("diagnostic-epochs").textContent = `Epochs ${epochs.firstEpoch}–${epochs.lastEpoch}`;
+            const missing = data.tsys.reduce((count, sample) => count + Number(!Number.isFinite(sample)), 0);
+            byId("tsys-status").textContent = missing ? `Tsys unavailable for ${missing} of ${data.tsys.length} observations.` : "";
+            diagnosticsStatus.textContent = data.warnings.join(" ");
+            drawDiagnostics();
+            reset.disabled = false;
+        } catch (error) {
+            if (!requestSignal.aborted) {
+                diagnosticRange = null;
+                diagnosticsStatus.textContent = failureText(error);
+            }
+        }
+    }
+
+    on(diagnosticPol, "change", drawDiagnostics);
+    on(connectDiagnostics, "change", drawDiagnostics);
+    on(document, "viewer-theme", drawDiagnostics);
+
+    on(byId("integrate-interval"), "click", async () => {
+        const plot = diagnostics.integrated;
+        const {endpoint, ...epochs} = selectedEpochRange();
+        const [start, end] = state.selectionBounds?.y ?? [0, plots.dynamic.data.velocity.length - 1];
+        const lower = start + 1;
+        const upper = end + 1;
+        if (upper - lower < 3) {
+            actionStatus.textContent = "Choose velocity bounds with at least two channels strictly between them.";
+            return;
+        }
+        plot.request?.abort();
+        const controller = plot.request = new AbortController();
+        const requestSignal = AbortSignal.any([signal, controller.signal]);
+        const target = new URL(state.dataset.integration_url, location.href);
+        target.search = new URLSearchParams({...endpoint, lower, upper});
+        actionStatus.textContent = "Integrating selected epochs…";
+        try {
+            const data = await scienceArrays.read(target, {
+                kind: "integrated", datasetId: state.dataset.dataset_id, revision: state.dataset.revision,
+                ...epochs, lower, upper,
+            }, requestSignal);
+            if (requestSignal.aborted) return;
+            plot.data = data;
+            document.querySelector('[data-export="integrated"]').disabled = false;
+            const [a, b] = data.sampled_channels;
+            const span = [data.velocity_start[0], data.velocity_end[0]].map(value => value.toFixed(4)).join(" to ");
+            byId("integration-range").textContent =
+                `Epochs ${epochs.firstEpoch}–${epochs.lastEpoch} · Bounds ${lower}–${upper} (exclusive) · Sampled channels ${a}–${b} · ${span} km/s`;
+            selectView(byId("tab-diagnostics"));
+            drawDiagnostics();
+            reset.disabled = false;
+            actionStatus.textContent = data.warnings.join(" ");
+        } catch (error) {
+            if (!requestSignal.aborted) actionStatus.textContent = failureText(error);
+        }
+    });
+
     function drawPreview(key) {
         const {chart, data} = plots[key];
         const scatter = key === "light";
         const trace = canvasTrace(data, state.polarization, scatter, traceColors()[state.polarization], connectPreview.checked);
+        const selection = plots.dynamic.chart && plotSelection(scatter ? "x" : "y");
         chart.setData([{...trace, id: "preview", name: previewName(key, data)}],
-            {x: scatter ? canvasTimeAxis() : canvasVelocity, y: {title: amplitudeLabel(data)}}, true);
+            {x: scatter ? canvasTimeAxis() : canvasVelocity, y: {title: amplitudeLabel(data)}}, true, selection);
         if (!plots[key].ready) chart.frame.setRange({x: scatter ? state.epochRange : state.velocityRange});
     }
 
@@ -437,6 +584,16 @@ async function startViewer(url) {
         if (!menu.hidden && !menu.contains(event.target)) closeMenu();
         if (rangeMenu.open && !rangeMenu.contains(event.target)) rangeMenu.open = false;
     });
+    on(rangeMenu, "toggle", () => {
+        if (!rangeMenu.open) return;
+        const items = rangeSummary.nextElementSibling;
+        const anchor = rangeSummary.getBoundingClientRect();
+        const left = Math.max(4, Math.min(anchor.left, window.innerWidth - items.offsetWidth - 4));
+        const top = anchor.bottom + items.offsetHeight + 4 <= window.innerHeight
+            ? anchor.bottom : Math.max(4, anchor.top - items.offsetHeight);
+        items.style.left = `${left}px`;
+        items.style.top = `${top}px`;
+    });
     on(document, "keydown", event => {
         if (event.key !== "Escape") return;
         if (!menu.hidden) {
@@ -445,12 +602,14 @@ async function startViewer(url) {
             event.preventDefault();
         } else if (rangeMenu.open) {
             rangeMenu.open = false;
-            rangeMenu.querySelector("summary").focus();
+            rangeSummary.focus();
             event.preventDefault();
         }
     });
-    on(window, "resize", closeMenu);
-    on(window, "scroll", closeMenu, {passive: true});
+    for (const type of ["resize", "scroll"]) on(window, type, () => {
+        closeMenu();
+        rangeMenu.open = false;
+    }, {passive: true});
 
     function showMetadata(data) {
         const table = document.createElement("table");
@@ -529,10 +688,9 @@ async function startViewer(url) {
     function canvasTimeAxis() {
         return state.separateEpochs
             ? {
-                title: "Observation order · MJD UTC",
+                title: "Observation number",
                 ticks: ([low, high], count) => plotGeometry.ticks(
                     [Math.max(1, low), Math.min(high, state.dataset.observations.length)], count, 1),
-                format: value => state.dataset.observations[Math.round(value) - 1]?.mjd.toFixed(4) ?? "",
             }
             : {title: "Time (MJD UTC)", decimals: 4};
     }
@@ -563,9 +721,9 @@ async function startViewer(url) {
                     selectObservation(plot.data.observation_ids[column]);
                     selectChannel(channel, plot.data.velocity);
                 },
-                change: frame => {
-                    linkRange(frame.manual.x ? frame.range.x : null, "epochRange", "light");
-                    linkRange(frame.manual.y ? frame.range.y : null, "velocityRange", "spectrum");
+                change: (frame, axes) => {
+                    if (axes.includes("x")) linkRange(frame.manual.x ? frame.range.x : null, "epochRange", "light");
+                    if (axes.includes("y")) linkRange(frame.manual.y ? frame.range.y : null, "velocityRange", "spectrum");
                     scheduleColorUpdate();
                 },
                 error: error => failPlot("dynamic", error),
@@ -577,6 +735,7 @@ async function startViewer(url) {
                 cachedMatrix = old?.amplitude.buffer.byteLength <= 32 * 1024 * 1024 ? old : null;
                 plot.data = data;
                 chart.setData(data, state.separateEpochs ? state.ordinals : data.mjd, {x: canvasTimeAxis(), y: canvasVelocity});
+                setMapDefaults();
             }
             chart.normalize(colorPalette.value, logColors.checked);
             plot.node.hidden = false;
@@ -585,6 +744,7 @@ async function startViewer(url) {
             reset.disabled = false;
             plot.status.textContent = data.warnings.join(" ");
             setPlotControls("dynamic", true);
+            showScientificRange();
             if (state.channel === null) selectChannel(Math.floor(data.velocity.length / 2), data.velocity);
             updateMarkers();
         } catch (error) {
@@ -596,23 +756,71 @@ async function startViewer(url) {
         return {x: [0, matrix.observation_ids.length - 1], y: [0, matrix.velocity.length - 1]};
     }
 
-    function applySelectionBounds() {
-        const plot = plots.dynamic;
-        if (!plot.ready || plot.node.hidden) return false;
-        const full = fullSelectionBounds(plot.data);
-        const limits = state.selectionBounds ?? full;
-        const {chart} = plot;
-        const ranges = {};
-        for (const axis of ["x", "y"]) {
-            const [first, last] = limits[axis];
-            const edges = chart[`${axis}Edges`];
-            const lower = edges[first];
-            const upper = edges[last + 1];
-            chart.frame.limits[axis] = [first > 0 ? lower : -Infinity, last < full[axis][1] ? upper : Infinity];
-            ranges[axis] = first > 0 || last < full[axis][1] ? [lower, upper] : null;
+    function showScientificRange() {
+        const {x, y} = state.selectionBounds ?? fullSelectionBounds(plots.dynamic.data);
+        byId("scientific-range").textContent = `Epochs ${x[0] + 1}–${x[1] + 1} · Channels ${y[0] + 1}–${y[1] + 1}`;
+    }
+
+    function selectedEpochRange() {
+        const [start, end] = state.selectionBounds?.x ?? [0, state.observationIds.length - 1];
+        const endpoint = {first: state.observationIds[start], last: state.observationIds[end]};
+        return {endpoint, firstEpoch: start + 1, lastEpoch: end + 1, observationIds: state.observationIds.slice(start, end + 1)};
+    }
+
+    on(byId("average-epochs"), "click", async () => {
+        const {endpoint, ...epochs} = selectedEpochRange();
+        const target = new URL(state.dataset.average_url, location.href);
+        target.search = new URLSearchParams(endpoint);
+        const polarization = state.polarization;
+        const workspace = workspaces.spectrum;
+        const controller = new AbortController();
+        const requestSignal = AbortSignal.any([signal, controller.signal]);
+        workspace.requests.add(controller);
+        const label = `Epochs ${epochs.firstEpoch}–${epochs.lastEpoch}`;
+        actionStatus.textContent = `Averaging ${label.toLowerCase()}…`;
+        try {
+            const data = await scienceArrays.read(target, {
+                kind: "average", datasetId: state.dataset.dataset_id, revision: state.dataset.revision, ...epochs,
+            }, requestSignal);
+            if (requestSignal.aborted) return;
+            workspace.curves.push({data, polarization, name: `Mean · ${label} · ${polarization}`, uid: String(nextCurveId++)});
+            workspace.dirty = true;
+            selectView(byId("tab-spectrum"));
+            actionStatus.textContent = data.warnings.join(" ");
+        } catch (error) {
+            if (!requestSignal.aborted) actionStatus.textContent = failureText(error);
+        } finally {
+            workspace.requests.delete(controller);
         }
-        chart.frame.setRange(ranges, true);
-        return true;
+    });
+
+    function plotSelection(axis) {
+        const {chart, data} = plots.dynamic;
+        const indices = state.selectionBounds?.[axis];
+        if (!indices || (indices[0] === 0 && indices[1] === fullSelectionBounds(data)[axis][1])) return null;
+        const edges = chart[`${axis}Edges`];
+        return {indices, range: [edges[indices[0]], edges[indices[1] + 1]]};
+    }
+
+    function setMapDefaults() {
+        const {frame, xEdges, yEdges} = plots.dynamic.chart;
+        const x = frame.limits.x = plotSelection("x")?.range;
+        const y = frame.limits.y = plotSelection("y")?.range;
+        frame.setDefaults({
+            x: x ?? [xEdges[0], xEdges.at(-1)],
+            y: y ?? [yEdges[0], yEdges.at(-1)],
+        }, frame.labels);
+    }
+
+    function applySelectionBounds() {
+        setMapDefaults();
+        plots.dynamic.chart.frame.reset();
+        for (const key of ["spectrum", "light"]) {
+            if (!plots[key].ready) continue;
+            drawPreview(key);
+            plots[key].chart.frame.reset();
+        }
+        showScientificRange();
     }
 
     function moveSelection(epochs, channels) {
@@ -642,14 +850,14 @@ async function startViewer(url) {
             (side === 1 && index < limits[axis][0])) return;
         limits[axis][side] = index;
         state.selectionBounds = limits;
-        if (rangeMenu.open) rangeMenu.querySelector("summary").focus();
+        if (rangeMenu.open) rangeSummary.focus();
         rangeMenu.open = false;
         applySelectionBounds();
     }));
 
     on(byId("reset-range"), "click", () => {
         state.selectionBounds = null;
-        if (rangeMenu.open) rangeMenu.querySelector("summary").focus();
+        if (rangeMenu.open) rangeSummary.focus();
         rangeMenu.open = false;
         applySelectionBounds();
     });
@@ -703,6 +911,7 @@ async function startViewer(url) {
             loadMatrix();
         });
         selectObservation(observations[0].id);
+        if (panels.dataset.view === "diagnostics") loadDiagnostics();
         loadMatrix();
     } catch (error) {
         if (signal.aborted) return;

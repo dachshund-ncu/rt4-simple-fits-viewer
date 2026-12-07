@@ -13,7 +13,7 @@ class DynamicSpectrum {
                 const cell = this.hit(point);
                 if (cell && Number.isFinite(this.sample(cell))) options.context?.(event, cell);
             },
-            change: () => options.change?.(this.frame),
+            change: options.change,
             error: options.error,
         });
         this.graphics = this.frame.layer("plot-graphics");

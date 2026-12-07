@@ -9,6 +9,9 @@ const scienceArrays = (() => {
         dynamic: ["velocity", "mjd", "amplitude", "color_rms"],
         spectrum: ["velocity", ...amplitudes],
         light: ["mjd", ...amplitudes, ...errors],
+        average: ["velocity", ...amplitudes, ...errors],
+        diagnostics: ["mjd", ...errors, "tsys"],
+        integrated: ["mjd", ...amplitudes, ...errors, "velocity_start", "velocity_end"],
     };
     const littleEndian = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
     const align = (offset, bytes) => Math.ceil(offset / bytes) * bytes;
@@ -29,7 +32,7 @@ const scienceArrays = (() => {
             throw invalid();
         }
         const names = fields[expected.kind];
-        if (!object(packet) || packet.version !== 1 || packet.kind !== expected.kind ||
+        if (!names || !object(packet) || packet.version !== 1 || packet.kind !== expected.kind ||
             packet.byte_order !== "little" || packet.layout !== "C" || packet.missing !== "nonfinite" ||
             !object(packet.data) || !Array.isArray(packet.arrays) || packet.arrays.length !== names.length) throw invalid();
         if (packet.dataset_id !== expected.datasetId || packet.revision !== expected.revision) {
@@ -60,6 +63,9 @@ const scienceArrays = (() => {
         if (packet.kind !== "spectrum" && (!Array.isArray(data.observation_ids) ||
             data.observation_ids.length !== epochs.length ||
             !data.observation_ids.every((id, i) => id === epochs[i]))) throw invalid();
+        if (["average", "diagnostics", "integrated"].includes(packet.kind) &&
+            (data.epoch_range?.first?.id !== epochs[0] || data.epoch_range?.last?.id !== epochs.at(-1) ||
+                data.epoch_range?.first_epoch !== expected.firstEpoch || data.epoch_range?.last_epoch !== expected.lastEpoch)) throw invalid();
         if (packet.kind === "dynamic") {
             if (data.polarization !== expected.polarization || plans[1].length !== epochs.length ||
                 plans[2].shape[0] !== plans[0].length || plans[2].shape[1] !== epochs.length ||
@@ -69,6 +75,15 @@ const scienceArrays = (() => {
         } else if (packet.kind === "spectrum") {
             if (data.observation?.id !== expected.observationId ||
                 plans.some(plan => plan.length !== plans[0].length)) throw invalid();
+        } else if (packet.kind === "average") {
+            if (plans.slice(0, 5).some(plan => plan.length !== plans[0].length) ||
+                plans.slice(5).some(plan => plan.length !== 1)) throw invalid();
+        } else if (packet.kind === "diagnostics") {
+            if (plans.some(plan => plan.length !== epochs.length)) throw invalid();
+        } else if (packet.kind === "integrated") {
+            if (data.channel_bounds?.[0] !== expected.lower || data.channel_bounds?.[1] !== expected.upper ||
+                data.sampled_channels?.[0] !== expected.lower + 1 || data.sampled_channels?.[1] !== expected.upper - 1 ||
+                plans.some(plan => plan.length !== epochs.length)) throw invalid();
         } else if (!Number.isSafeInteger(data.channel) || data.channel < 1 ||
                    data.requested_velocity !== expected.velocity || !Number.isFinite(data.selected_velocity) ||
                    plans.some(plan => plan.length !== epochs.length)) throw invalid();

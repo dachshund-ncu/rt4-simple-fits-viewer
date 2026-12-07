@@ -48,11 +48,11 @@ class Dataset:
         except KeyError:
             raise ViewerError("observation_not_found", "Observation is not in this dataset.", 404) from None
 
-    def cube(self):
+    def cube(self, start=0, stop=None):
         # Load from the already admitted spectra. Never consult flags in cwd.
         with TemporaryDirectory() as catalog:
             cube = FitsCube(cat_with_source=catalog, fits_files=[], strict=True)
-        cube.spectra = list(self._spectra)
+        cube.spectra = list(self._spectra[start:stop])
         return cube
 
     def spectrum(self, observation_id):

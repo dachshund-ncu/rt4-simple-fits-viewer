@@ -16,6 +16,9 @@ ARRAY_FIELDS = {
     "dynamic": ("velocity", "mjd", "amplitude", "color_rms"),
     "spectrum": ("velocity", *AMPLITUDE),
     "light": ("mjd", *AMPLITUDE, *RMS),
+    "average": ("velocity", *AMPLITUDE, *RMS),
+    "diagnostics": ("mjd", *RMS, "tsys"),
+    "integrated": ("mjd", *AMPLITUDE, *RMS, "velocity_start", "velocity_end"),
 }
 
 

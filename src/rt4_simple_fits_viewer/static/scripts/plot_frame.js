@@ -43,12 +43,12 @@ class PlotFrame {
         bar.setAttribute("aria-label", "Plot controls");
         const modes = new Map();
         const tools = [
-            ["zoom", "Box zoom", "Box", () => this.setMode("zoom")],
+            ["zoom", "Box zoom", "Box zoom", () => this.setMode("zoom")],
             ["pan", "Pan", "Pan", () => this.setMode("pan")],
             ["in", "Zoom in", "+", () => this.zoom(0.8)],
             ["out", "Zoom out", "−", () => this.zoom(1.25)],
-            ["reset", "Reset axes", "↺", () => this.reset()],
-            ["image", "Download plot as PNG", "↓", () => this.download()],
+            ["reset", "Reset axes", null, () => this.reset()],
+            ["image", "Download plot as PNG", null, () => this.download()],
         ];
         for (const [action, title, text, run] of tools) {
             const button = document.createElement("button");
@@ -56,13 +56,20 @@ class PlotFrame {
             button.title = title;
             button.setAttribute("aria-label", title);
             button.dataset.plotAction = action;
-            button.textContent = text;
+            if (text) button.textContent = text;
+            else {
+                const icon = document.createElement("span");
+                icon.className = "icon";
+                icon.setAttribute("aria-hidden", "true");
+                button.append(icon);
+            }
             button.addEventListener("click", run, {signal: this.abort.signal});
             bar.append(button);
             if (action === "zoom" || action === "pan") modes.set(action, button);
         }
         this.modes = modes;
         this.setMode(this.mode);
+        this.toolbar = bar;
         this.node.append(bar);
     }
 
@@ -79,16 +86,19 @@ class PlotFrame {
     }
 
     setRange(changes, notify = false) {
+        const changed = [];
         for (const key of ["x", "y"]) {
             if (Object.hasOwn(changes, key)) {
                 const range = changes[key];
                 if (!range) delete this.manual[key];
                 else if (range.every(Number.isFinite) && range[0] < range[1]) this.manual[key] = range;
             }
-            this.range[key] = plotGeometry.fitRange(this.manual[key] ?? this.defaults[key], this.limits[key]);
+            const range = plotGeometry.fitRange(this.manual[key] ?? this.defaults[key], this.limits[key]);
+            if (changes[key] === null || range[0] !== this.range[key][0] || range[1] !== this.range[key][1]) changed.push(key);
+            this.range[key] = range;
         }
         this.schedule();
-        if (notify) this.options.change?.(this);
+        if (notify) this.options.change?.(this, changed);
     }
 
     reset() {
@@ -110,11 +120,11 @@ class PlotFrame {
         this.scaleY = pixelHeight / height;
         const left = Math.min(68, width / 4);
         const right = Math.max(left + 1, width - (this.options.right ?? 16));
-        const top = Math.min(this.options.headerHeight?.(width, height) ?? 28, height / 3);
+        const top = Math.min(this.options.headerHeight?.(width, height) ?? 32, height / 3);
         const bottom = Math.max(top + 1, height - 43);
         this.rect = {left, top, right, bottom};
-        this.x = plotGeometry.axis(this.range.x, left, right);
-        this.y = plotGeometry.axis(this.range.y, bottom, top);
+        this.x = this.axis("x");
+        this.y = this.axis("y");
         for (const [canvas, ink] of [[this.canvas, this.ink], [this.overlay, this.overlayInk]]) {
             if (canvas.width !== pixelWidth) canvas.width = pixelWidth;
             if (canvas.height !== pixelHeight) canvas.height = pixelHeight;
@@ -123,6 +133,7 @@ class PlotFrame {
         const styles = getComputedStyle(this.node);
         this.colors = Object.fromEntries(["surface", "foreground", "muted", "plot-grid", "outline"].map(name =>
             [name, styles.getPropertyValue(`--${name}`).trim()]));
+        this.errorOpacity = Number.parseFloat(styles.getPropertyValue("--plot-error-opacity"));
         return true;
     }
 
@@ -184,9 +195,12 @@ class PlotFrame {
             const axis = this.labels[key] ?? {};
             const count = Math.max(2, Math.floor(horizontal ? (right - left) / (axis.decimals ? 104 : 69) : (bottom - top) / 37));
             const ticks = axis.ticks?.(this.range[key], count) ?? plotGeometry.ticks(this.range[key], count);
+            const values = !horizontal && ticks.values.length < 2 && bottom - top >= 26
+                ? this.range[key] : ticks.values;
             ctx.textAlign = horizontal ? "center" : "right";
             ctx.textBaseline = horizontal ? "top" : "middle";
-            for (const value of ticks.values) {
+            let lastLabelEdge = -Infinity;
+            for (const value of values) {
                 const position = this[key].toPixel(value);
                 if (!Number.isFinite(position)) continue;
                 ctx.strokeStyle = this.colors[this.options.grid === false ? "outline" : "plot-grid"];
@@ -200,20 +214,35 @@ class PlotFrame {
                 }
                 ctx.stroke();
                 ctx.fillStyle = this.colors.foreground;
-                const text = axis.format?.(value) ?? plotGeometry.label(value, ticks.step, axis.decimals);
-                ctx.fillText(text, horizontal ? position : left - 7, horizontal ? bottom + 7 : position,
-                    horizontal ? Math.max(50, (right - left) / count) : left - 16);
+                const text = plotGeometry.label(value, ticks.step, axis.decimals);
+                if (horizontal) {
+                    const maxWidth = Math.max(50, (right - left) / count);
+                    const halfWidth = Math.min(maxWidth, ctx.measureText(text).width) / 2;
+                    const center = Math.max(4 + halfWidth, Math.min(this.width - 4 - halfWidth, position));
+                    if (center - halfWidth < lastLabelEdge + 5) continue;
+                    ctx.fillText(text, center, bottom + 7, maxWidth);
+                    lastLabelEdge = center + halfWidth;
+                } else {
+                    ctx.fillText(text, left - 7, position, left - 16);
+                }
             }
             ctx.save();
             ctx.fillStyle = this.colors.foreground;
             ctx.textAlign = "center";
             ctx.textBaseline = "middle";
-            if (horizontal) ctx.translate((left + right) / 2, this.height - 11);
-            else {
+            const title = axis.title ?? "";
+            const titleWidth = ctx.measureText(title).width;
+            if (horizontal) {
+                ctx.translate((left + right) / 2, this.height - 11);
+                ctx.fillText(title, 0, 0, right - left);
+            } else if (titleWidth > bottom - top && titleWidth + 18 <= this.toolbar.offsetLeft) {
+                ctx.textAlign = "left";
+                ctx.fillText(title, 9, 15);
+            } else {
                 ctx.translate(10, (top + bottom) / 2);
                 ctx.rotate(-Math.PI / 2);
+                ctx.fillText(title, 0, 0, bottom - top);
             }
-            ctx.fillText(axis.title ?? "", 0, 0, horizontal ? right - left : bottom - top);
             ctx.restore();
         }
         ctx.strokeStyle = this.colors.outline;
@@ -230,10 +259,16 @@ class PlotFrame {
         return Boolean(rect && x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom);
     }
 
+    axis(key) {
+        const {left, right, top, bottom} = this.rect;
+        return key === "x" ? plotGeometry.axis(this.range.x, left, right)
+            : plotGeometry.axis(this.range.y, bottom, top);
+    }
+
     zoom(factor, point = null) {
         const ranges = Object.fromEntries(["x", "y"].map(key => {
             const [low, high] = this.range[key];
-            const focus = point ? this[key].fromPixel(point[key]) : (low / 2 + high / 2);
+            const focus = point ? this.axis(key).fromPixel(point[key]) : (low / 2 + high / 2);
             return [key, [focus + (low - focus) * factor, focus + (high - focus) * factor]];
         }));
         this.setRange(ranges, true);
@@ -266,14 +301,10 @@ class PlotFrame {
         const signal = this.abort.signal;
         node.addEventListener("pointerdown", event => {
             const point = this.point(event);
-            if (!this.inside(point) || event.button !== 0 || event.target.closest("button")) return;
+            if (this.drag || !this.inside(point) || event.button !== 0 || event.target.closest("button")) return;
             this.tooltip.hidden = true;
-            this.drag = {id: event.pointerId, start: point, point, axes: {x: this.x, y: this.y}, ranges: {...this.range}};
+            this.drag = {id: event.pointerId, start: point, point, axes: {x: this.axis("x"), y: this.axis("y")}, ranges: {...this.range}};
             node.setPointerCapture(event.pointerId);
-        }, {signal});
-        node.addEventListener("click", event => {
-            const point = this.point(event);
-            if (!event.target.closest("button") && this.rect && point.y < this.rect.top) this.options.headerClick?.(point);
         }, {signal});
         node.addEventListener("pointermove", event => {
             const point = this.point(event);
@@ -292,7 +323,7 @@ class PlotFrame {
                     const shift = axis.fromPixel(drag.start[key]) - axis.fromPixel(point[key]);
                     return [key, drag.ranges[key].map(value => value + shift)];
                 }));
-                this.setRange(ranges);
+                this.setRange(ranges, true);
             } else this.schedule(false);
         }, {signal});
         node.addEventListener("pointerup", event => {
@@ -313,13 +344,13 @@ class PlotFrame {
                     }
                 }
                 this.setRange(ranges, true);
-            } else this.options.change?.(this);
+            } else this.options.change?.(this, []);
             this.schedule(false);
         }, {signal});
-        for (const name of ["pointercancel", "lostpointercapture"]) node.addEventListener(name, () => {
-            if (!this.drag) return;
+        for (const name of ["pointercancel", "lostpointercapture"]) node.addEventListener(name, event => {
+            if (this.drag?.id !== event.pointerId) return;
             this.endDrag();
-            if (this.mode === "pan") this.options.change?.(this);
+            if (this.mode === "pan") this.options.change?.(this, []);
             this.schedule(false);
         }, {signal});
         node.addEventListener("pointerleave", () => { this.tooltip.hidden = true; }, {signal});
@@ -332,10 +363,11 @@ class PlotFrame {
         }, {signal});
         node.addEventListener("wheel", event => {
             const point = this.point(event);
-            if (!this.inside(point)) return;
+            if (!this.inside(point) || event.ctrlKey || event.metaKey || !event.deltaY) return;
             event.preventDefault();
             this.tooltip.hidden = true;
-            const factor = Math.exp(Math.max(-0.4, Math.min(0.4, event.deltaY * 0.0025)));
+            const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? this.height : 1;
+            const factor = Math.exp(Math.max(-0.4, Math.min(0.4, event.deltaY * unit * 0.0025)));
             this.zoom(factor, point);
         }, {signal, passive: false});
     }

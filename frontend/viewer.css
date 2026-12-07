@@ -18,6 +18,7 @@
     --focus: #e38fb1;
     --warning: #f2bf87;
     --plot-grid: #414141;
+    --plot-error-opacity: .54;
     --crosshair: #f4c278;
     font: 14px/1.45 system-ui, sans-serif;
     color: var(--foreground);
@@ -37,6 +38,7 @@
     --focus: #8e3d61;
     --warning: #823619;
     --plot-grid: #e1d2da;
+    --plot-error-opacity: .57;
     --crosshair: #8e3d61;
   }
   :focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
@@ -171,16 +173,20 @@
   .tabs button[aria-selected="true"] { background: var(--selected); box-shadow: inset 0 2px var(--accent); }
   .toolbar { padding: 4px 7px; background: var(--panel); border-bottom: 1px solid var(--outline); font-size: 13px; }
   .toolbar #active-filename-badge { min-width: 0; max-width: 330px; }
+  .scientific-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 8px; }
+  .scientific-tools label { white-space: nowrap; }
   .preview-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 5px 9px; font-weight: normal; }
   .preview-toolbar h2 { margin-right: auto; font-weight: 600; }
-  #range-menu { position: relative; }
   #range-menu summary { list-style: none; }
   #range-menu summary::-webkit-details-marker { display: none; }
+  #range-menu summary::after { content: ""; width: 6px; height: 6px; border: solid currentColor; border-width: 0 1px 1px 0; transform: translateY(-2px) rotate(45deg); }
   #range-menu > div {
-    position: absolute;
-    right: 0;
+    position: fixed;
     z-index: 20;
-    min-width: max-content;
+    width: max-content;
+    max-width: calc(100vw - 8px);
+    max-height: calc(100dvh - 8px);
+    overflow: auto;
     padding: 3px;
     background: var(--panel);
     border: 1px solid var(--outline);
@@ -203,8 +209,9 @@
   .plot-grid[data-view="dynamic"] { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); grid-template-rows: repeat(2, minmax(0, 1fr)); }
   .plot-grid[data-view="dynamic"] [data-panel="dynamic"] { grid-row: span 2; }
   .plot-panel { min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--surface); }
-  .plot-grid[data-view="dynamic"] :is([data-panel="properties"], [data-panel="spectrum"], [data-panel="light"]),
-  .plot-grid:not([data-view="dynamic"]) .plot-panel:not([data-active]) { display: none; }
+  .plot-grid[data-view="dynamic"] :is([data-panel="properties"], [data-panel="spectrum"], [data-panel="light"], [data-panel="diagnostics"]),
+  .plot-grid:not([data-view="dynamic"]) > .plot-panel:not([data-active]) { display: none; }
+  .diagnostic-grid { display: grid; grid-auto-rows: minmax(0, 1fr); gap: 1px; min-height: 0; flex: 1; background: var(--outline); }
   .plot-status { color: var(--muted); padding: 3px 9px 0; font-size: 12px; }
   .plot-status:empty { display: none; }
   .plot-status[data-error] { color: var(--warning); }
@@ -212,9 +219,23 @@
   .scientific-plot:has(.plot-axes) { position: relative; overflow: hidden; touch-action: none; }
   .scientific-plot canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
   .plot-overlay { z-index: 1; }
-  .plot-tools { position: absolute; z-index: 2; top: 2px; right: 3px; display: flex; gap: 2px; }
-  .plot-tools button { padding: 1px 5px; font-size: 11px; color: var(--muted); border-radius: 3px; }
+  .plot-tools { position: absolute; z-index: 2; top: 2px; right: 4px; display: flex; gap: 2px; }
+  .plot-tools button {
+    display: grid;
+    place-items: center;
+    min-width: 26px;
+    min-height: 25px;
+    padding: 1px 6px;
+    font-size: 12px;
+    color: var(--muted);
+    border-radius: 3px;
+  }
+  .plot-tools button[data-plot-action="in"] { margin-left: 4px; }
+  .plot-tools button[data-plot-action="reset"] { --icon: url("../icons/maximize.svg"); }
+  .plot-tools button[data-plot-action="image"] { --icon: url("../icons/arrow-down-to-line.svg"); }
   .plot-tools button:is(:hover, :focus-visible, [aria-pressed="true"]) { color: var(--foreground); background: var(--selected); }
+  .plot-legend button { position: absolute; z-index: 2; height: 18px; border-radius: 3px; }
+  .plot-legend button:hover { box-shadow: inset 0 0 0 1px var(--outline); }
   .plot-tooltip {
     position: absolute;
     z-index: 3;
@@ -224,7 +245,9 @@
     background: var(--panel);
     color: var(--foreground);
     font-size: 11px;
-    white-space: pre;
+    max-width: calc(100% - 6px);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
     pointer-events: none;
   }
   #dynamic-menu {
@@ -252,10 +275,14 @@
     .plot-grid[data-view="dynamic"] [data-panel="dynamic"] { grid-row: auto; }
     .scientific-plot { min-height: 320px; }
     .plot-grid:not([data-view="dynamic"]) .scientific-plot { min-height: 450px; }
+    .plot-grid .diagnostic-grid .scientific-plot { min-height: 285px; }
     .welcome { padding: 16px; }
   }
   @media (max-width: 420px) {
-    .institution { font-size: 11px; }
+    .institution { font-size: 11px; white-space: normal; }
     .tabs button { font-size: 12px; }
+  }
+  @media (max-width: 850px) and (pointer: coarse) {
+    .scientific-plot:has(.plot-axes) { touch-action: pan-y pinch-zoom; }
   }
 }

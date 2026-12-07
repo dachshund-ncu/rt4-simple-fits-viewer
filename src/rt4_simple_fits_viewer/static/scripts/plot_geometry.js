@@ -66,6 +66,7 @@ const plotGeometry = (() => {
     }
 
     function ticks([low, high], count, minimumStep = 0) {
+        if (high < low) return {values: [], step: minimumStep || 1};
         const spacing = Math.max(minimumStep, (high - low) / Math.max(1, count));
         if (!Number.isFinite(spacing) || !(spacing > 0)) return {values: [low, high], step: high - low};
         const decade = 10 ** Math.floor(Math.log10(spacing));
@@ -83,6 +84,7 @@ const plotGeometry = (() => {
     }
 
     function label(value, step, decimals = 0) {
+        if (step === 1 && decimals === 0 && Number.isInteger(value)) return String(value);
         const magnitude = Math.abs(value);
         if (magnitude > 0 && (magnitude < 0.0001 || magnitude >= 1e7)) {
             const precision = Math.min(15, Math.max(3, Math.ceil(Math.log10(magnitude / step)) + 1));

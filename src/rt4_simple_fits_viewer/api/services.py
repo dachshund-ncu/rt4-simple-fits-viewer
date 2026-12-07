@@ -45,8 +45,8 @@ def spectrum_data(dataset, observation_id):
     }
 
 
-def series(dataset):
-    cube = dataset.cube()
+def series(dataset, start=0, stop=None):
+    cube = dataset.cube(start, stop)
     if len({s.get_header_data()["Molecule"].strip().casefold() for s in cube.spectra}) != 1:
         raise ViewerError("transition_mismatch", "Select observations from the same spectral transition for joint analysis.")
     declared = {units(s) for s in cube.spectra}

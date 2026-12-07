@@ -64,34 +64,39 @@
                 <button type="button" role="tab" id="tab-spectrum" aria-selected="false" aria-controls="view-panels" tabindex="-1" data-view="spectrum">{{ icon('chart-line') }} Single Spectrum</button>
                 <button type="button" role="tab" id="tab-light" aria-selected="false" aria-controls="view-panels" tabindex="-1" data-view="light">{{ icon('chart-scatter') }} Light Curve</button>
                 <button type="button" role="tab" id="tab-properties" aria-selected="false" aria-controls="view-panels" tabindex="-1" data-view="properties">{{ icon('file-text') }} Observation Properties</button>
+                <button type="button" role="tab" id="tab-diagnostics" aria-selected="false" aria-controls="view-panels" tabindex="-1" data-view="diagnostics">{{ icon('chart-line') }} Diagnostics</button>
             </nav>
             <div class="toolbar flex flex-wrap items-center gap-2">
-                <label class="flex items-center gap-2">Dynamic polarization
+                <label class="flex items-center gap-2">Polarization
                     <select id="polarization" class="control" aria-label="Dynamic spectrum polarization">
                         <option>I</option><option>V</option><option>LHC</option><option>RHC</option>
                     </select>
                 </label>
-                <button id="reset-zoom" class="control" type="button" disabled>{{ icon('maximize') }} Reset Zoom</button>
+                <button id="reset-zoom" class="control" type="button" title="Fit the selected bounds in the linked plots" disabled>{{ icon('maximize') }} Reset Zoom</button>
                 <span id="active-filename-badge" class="truncate muted"></span>
             </div>
             <div id="view-panels" class="plot-grid" data-view="dynamic" role="tabpanel" aria-labelledby="tab-dynamic">
                 <section class="plot-panel" data-panel="dynamic">
                     <h2 class="section-bar">Dynamic Spectrum</h2>
-                    <div class="toolbar flex flex-wrap items-center gap-2">
-                        <label><input id="log-colors" type="checkbox" disabled> Log scale</label>
+                    <div class="toolbar scientific-tools">
+                        <label><input id="log-colors" type="checkbox" disabled> Log colors</label>
                         <label>Palette
                             <select class="control" id="color-palette" disabled></select>
                         </label>
                         <details id="range-menu">
-                            <summary class="control">Range ▾</summary>
+                            <summary class="control">Analysis bounds</summary>
                             <div>
-                                <button type="button" data-bound="first-epoch" data-shortcut="first-epoch">First Epoch from Selection</button>
-                                <button type="button" data-bound="last-epoch" data-shortcut="last-epoch">Last Epoch from Selection</button>
-                                <button type="button" data-bound="lower-velocity" data-shortcut="lower-velocity">Lower Velocity from Selection</button>
-                                <button type="button" data-bound="upper-velocity" data-shortcut="upper-velocity">Upper Velocity from Selection</button>
-                                <button type="button" id="reset-range" data-shortcut="reset-range">Reset Heat Map Range</button>
+                                <button type="button" data-bound="first-epoch" data-shortcut="first-epoch">Set first epoch</button>
+                                <button type="button" data-bound="last-epoch" data-shortcut="last-epoch">Set last epoch</button>
+                                <button type="button" data-bound="lower-velocity" data-shortcut="lower-velocity">Set lower velocity</button>
+                                <button type="button" data-bound="upper-velocity" data-shortcut="upper-velocity">Set upper velocity</button>
+                                <button type="button" id="reset-range" data-shortcut="reset-range">Restore full analysis bounds</button>
                             </div>
                         </details>
+                        <button id="average-epochs" type="button" class="control" disabled>Average epochs</button>
+                        <button id="integrate-interval" type="button" class="control" title="Integrate the channels inside the selected velocity bounds" disabled>Integrate interval</button>
+                        <button id="average-channels" type="button" class="control" title="Channel averaging is pending the SALSA and RT4SV++ scientific audit." disabled>Average channels (AOV)</button>
+                        <span id="scientific-range" class="muted text-xs" role="status"></span>
                     </div>
                     <p id="dynamic-status" class="plot-status" role="status">Loading dynamic spectrum…</p>
                     <div id="dynamic-spectrum-chart" class="scientific-plot" tabindex="0" aria-label="Dynamic spectrum" hidden></div>
@@ -133,6 +138,43 @@
                     <h2 class="section-bar">Observation Properties</h2>
                     <div id="header-table-container" data-shortcut="copy">
                         <p class="muted p-2">No observation selected</p>
+                    </div>
+                </section>
+                <section class="plot-panel" data-panel="diagnostics">
+                    <h2 class="section-bar">Observation Diagnostics</h2>
+                    <div class="toolbar flex flex-wrap items-center gap-2">
+                        <label>Polarization
+                            <select id="diagnostic-polarization" class="control"><option>I</option><option>V</option><option>LHC</option><option>RHC</option></select>
+                        </label>
+                        <label><input id="connect-diagnostics" type="checkbox"> Connect points</label>
+                        <span id="diagnostic-epochs" class="muted"></span>
+                        <button class="control" data-export="diagnostics" type="button" disabled>Export RMS &amp; Tsys…</button>
+                    </div>
+                    <p id="diagnostics-status" class="plot-status" role="status"></p>
+                    <div class="diagnostic-grid">
+                        <section class="plot-panel">
+                            <div class="section-bar preview-toolbar">
+                                <h3>RMS vs Time</h3>
+                                <button class="control" data-export="rms" type="button" disabled>Export…</button>
+                            </div>
+                            <div id="diagnostic-rms-chart" class="scientific-plot" aria-label="RMS versus observation time"></div>
+                        </section>
+                        <section class="plot-panel">
+                            <div class="section-bar preview-toolbar">
+                                <h3>Tsys vs Time</h3>
+                                <button class="control" data-export="tsys" type="button" disabled>Export…</button>
+                            </div>
+                            <p id="tsys-status" class="plot-status" role="status"></p>
+                            <div id="diagnostic-tsys-chart" class="scientific-plot" aria-label="System temperature versus observation time"></div>
+                        </section>
+                        <section class="plot-panel">
+                            <div class="section-bar preview-toolbar">
+                                <h3>Integrated Light Curve</h3>
+                                <button class="control" data-export="integrated" type="button" disabled>Export…</button>
+                            </div>
+                            <p id="integration-range" class="plot-status" role="status">Use Integrate interval in Dynamic Spectrum.</p>
+                            <div id="diagnostic-integrated-chart" class="scientific-plot" aria-label="Integrated intensity versus observation time"></div>
+                        </section>
                     </div>
                 </section>
             </div>
