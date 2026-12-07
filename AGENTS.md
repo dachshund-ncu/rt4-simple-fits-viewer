@@ -36,7 +36,7 @@ This repository contains the Flask-based RT4 FITS viewer and is the home of the 
 ## Local dataset limits
 
 - The local viewer defaults to `None` for `FITS_MAX_FILES`, `FITS_MAX_BYTES`, `FITS_MAX_SAMPLES`, `MAX_CONTENT_LENGTH`, `MAX_FORM_PARTS`, `MAX_FORM_MEMORY_SIZE` and `WORKSPACE_TTL`. Administrators can set finite values through `create_app(config={...})`. The loader page enforces file and byte limits only when configured. Waitress requires an integer in the CLI launcher, so an unset body limit maps to an exclusive ceiling of 2⁶³ bytes, above all sizes representable by a signed 64-bit file offset. A configured HTTP body limit is passed through to Waitress.
-- Closing or replacing a dataset still releases its revision. Disabling the idle TTL affects server-side dataset retention. Workspaces still require the owning browser session and are cleared when the process exits. The separate workspace-slot and concurrent-admission limits still apply. The viewer decodes complete datasets in memory and serializes whole matrices for Plotly, so machine resources still determine how large a series can be viewed interactively.
+- Closing or replacing a dataset still releases its revision. Disabling the idle TTL affects server-side dataset retention. Workspaces still require the owning browser session and are cleared when the process exits. Phase 1E uses resource-aware admission. Optional workspace and operation limits are available for managed deployments. The viewer decodes complete datasets in memory and serializes whole matrices for Plotly, so machine resources still determine how large a series can be viewed interactively.
 - Verification passed **21 application tests**, including a 1,025-file upload, configured request limits and disabled idle expiration. Firefox selected, uploaded, plotted and closed 1,025 disposable FITS copies. A live CLI/Waitress test loaded 2,600 FITS copies in one 67,797,870-byte multipart request, retrieved the final spectrum and closed the dataset. A header-only `Expect: 100-continue` probe confirmed that Waitress accepted a declared body above its stock 1 GiB limit.
 
 ## FITS OBJECT labels in joint analysis
@@ -82,3 +82,148 @@ This repository contains the Flask-based RT4 FITS viewer and is the home of the 
 - **23 application tests passed** with `uv run --locked python -m pytest -q`. The wheel includes the generated Tailwind 4.1.18 stylesheet and the new scripts. Offline pip and uv wheel installs passed dependency checks and a FITS startup, heat map RMS and CSV download smoke test with the pinned SALSA revision.
 - The full offline Firefox and Waitress smoke run verified drawn legends, independent line modes, marker coordinates, crosshair and bin geometry, color ranges after zooming, panning, resetting and polarization changes, native hover intensity on the log scale, real TXT, CSV and ZIP downloads, keyboard repeat and focus, clipboard copy, box zoom cancellation, and session replacement. Consecutive heat map right clicks keep their viewport and target the rendered bins independently. Repeat with `uv run --locked python tests/browser_smoke.py --screenshots /tmp/rt4-phase-1d`. [Log heat map and connected previews](img/phase-1d/log-connected-previews.png) · [Linear Thermal heat map](img/phase-1d/linear-thermal.png) · [Light Curve workspace](img/phase-1d/light-curve-workspace.png) · [Keyboard help](img/phase-1d/keyboard-shortcuts.png)
 - The plots still use whole native matrices delivered as JSON. The log display retains a separate color matrix, and a viewport calculation temporarily allocates a numeric buffer for the visible cells. Plotly-specific bin edges, overlays and box-zoom cancellation still depend on the pinned renderer. The color policy, revision-scoped export formatters, selection IDs and keyboard mappings can carry over to a future renderer. Resource-aware admission, performance benchmarking and binary transport remain future work.
+
+## Phase 1E — Resource-aware admission and performance benchmarking
+
+### Admission and lifecycle
+
+- `resources.py` samples physical and available RAM, process RSS and virtual size, CPU affinity or logical CPU count, and free space at the process temporary directory with psutil and the standard library. On Linux it resolves the process cgroup against mountinfo and checks visible v1/v2 memory limits and current usage at every applicable ancestor. Effective headroom is the minimum of live system availability, cgroup headroom from each finite ancestor, and remaining address space under a finite POSIX `RLIMIT_AS`. CPU estimates incorporate visible cgroup quotas. A finite limit with unreadable usage or unavailable system RAM makes memory admission unavailable. An unavailable filesystem reading makes scratch admission unavailable. An unknown scratch filesystem type is charged as memory. The CLI uses one to eight Waitress threads based on effective CPU availability, with two when CPU availability is unknown.
+- Default margins leave the greater of 128 MiB or 10% of effective physical memory free and leave 64 MiB free in the temporary filesystem. `RESOURCE_MEMORY_RESERVE`, `RESOURCE_MEMORY_RESERVE_FRACTION`, `RESOURCE_TEMP_RESERVE` and `RESOURCE_ESTIMATE_FACTOR` configure the floors and the estimate multiplier (default 1.2). Optional `RESOURCE_MEMORY_BUDGET` and `RESOURCE_TEMP_BUDGET` cap aggregate incremental reservations against live headroom. All byte settings use bytes. The budgets support managed deployments and repeatable contention tests.
+- `UPLOAD_CONCURRENCY`, `FITS_CONCURRENT_LOADS`, `SCIENCE_CONCURRENCY`, `EXPORT_CONCURRENCY`, `WORKSPACE_CAPACITY` and `WORKSPACE_TTL` default to `None`. Optional HTTP, multipart and FITS limits still apply. The process owns the session-scoped revisions. Idle revisions consume their observed resident memory. They hold no active operation slots. Passing a replacement admission check leaves the old revision readable during decoding. The workspace lock rechecks the expected revision at publication. Closing removes the owning session's entry immediately. In-flight requests can complete with a reference they already acquired. No other session is evicted to free capacity.
+- A reservation checks and publishes estimated outstanding cost under one lock. Flask then parses, SALSA decodes, or the API builds the result outside that lock. The load reservation drops each decoded observation's pending portion as its arrays enter live usage. Materialized response buffers are visible to the OS. The WSGI file wrapper hands the buffer to Waitress for draining and closes it on delivery or disconnect, releasing the active operation. A Flask test client must exhaust and close its WSGI response. Errors and parse failures unwind their owned streams and tickets. OS and allocator accounting can lag, so active unmaterialized estimates can overlap briefly with live usage. The resource check is an estimate, and each server process has its own ledger.
+- Stock Waitress accepts headers and buffers request bodies before WSGI. Its body receiver starts spilling at 512 KiB. Only the server's configured body limit applies at this stage, including the header check for a declared length and the receive check for chunked bodies. Flask checks the multipart budget before touching `request.form` or `request.files`. The shared scratch file stores all parsed file parts under one descriptor. The parser grows its budget before processing unexpected bytes, measures actual file parts, and closes the shared spool on exit, including malformed or incomplete multipart input. Local plain FITS inputs can be opened by path. Uploaded observations stage one file at a time for CFITSIO. Gzip and bzip2 expand into guarded scratch chunks. Waitress owns the raw ingress spool and its connection cleanup. A slow or oversized connection may consume resources before Flask runs. Managed ingress needs server or proxy limits for body size, connection count and timeouts. WSGI cannot reliably notify the running decoder that the client has disconnected.
+- Estimates use the actual data path. Parsing allows two body sizes for parser and object overhead plus 256 KiB for chunk work and a separate body-sized copy on disk. A temporary filesystem backed by RAM is charged against both capacity measures. Initial load guidance uses actual staged bytes and an observation metadata allowance. Before each decode, CFITSIO supplies the row count and decoded record dtype, and the check allows that record, scaling and array work, plus file-size-based header/read scratch. The 2,048-channel fixtures retain about 48 KiB of array backing per observation. Both circular polarization views share the 8-byte-per-row FITS record, the two Stokes arrays use 8 bytes per row together, and velocity adds 8 bytes per row. Spectrum objects, metadata, filenames, identifiers and workspace handles add Python allocations. File size alone cannot identify the record dtype, numerical peak, or eventual plot footprint.
+- A dynamic request allows 112 bytes per matrix cell before the estimate multiplier. SALSA constructs an 8-byte-per-cell matrix, the payload boxes values into Python objects and list entries, and the JSON provider builds an encoded response through temporary text. Spectrum payloads apply that allowance to five arrays. Manifest and light-curve estimates scale with observation count, with spectral-axis workspace for grid work. The manifest uses an ID index to keep lookup linear across the series. TXT and CSV allow fixed-point expansion for finite doubles, one formatted table and its encode scratch. ZIP also retains its compressed members and directory while generating one table at a time. Overlays can request many channels, each of which calls the native light-curve service. Reservation messages identify memory or temporary storage, estimated and available bytes, and competing reservations when present. Capacity and contention return 503 and require no change to the plot or revision contracts.
+- Admission depends on the accuracy of host and cgroup measurements and reserves for expected application allocations. Native library scratch, pathological metadata and legacy compressed FITS encodings, OS page caches, other programs and temporary filesystem quotas can make actual use differ. An admission never guarantees available browser memory. Server JSON stays in native scientific precision, and Plotly receives all native cells. The browser reports failed fetches, parsing and renders in the existing status areas and releases a failed heatmap figure. A browser tab terminated by the OS cannot report its own failure. Multi-process or multi-instance deployment would need shared accounting or independent worker limits.
+
+### Browser allocation audit
+
+- The manifest keeps observation records, a selection index and a button per epoch. Each dynamic request parses the full polarization matrix into nested JavaScript arrays. Plotly retains figure and calculation data, builds its own heatmap arrays and rasterizes to a canvas-backed image. Log mode adds a display-only nested matrix and passes native intensities for hover, so the latest polarization may retain both linear and log arrays. Polarization changes transiently overlap the old figure, the new response and the new figure. Garbage collection determines the actual release time after a switch or page navigation.
+- Phase 1D chooses the current bin interval from rendered edges and caches statistics for the same matrix and interval. The RMS loop scales with visible epochs. The finite percentile buffer uses eight bytes per visible possible cell and its copy and nearest-rank search scale with the visible area. Plotly still retains and restyles the full heatmap. A log transform touches the full matrix on first use. Linked previews carry one rendered polarization plus the response arrays and light-curve error bars. Dedicated spectrum and light-curve collections retain the fetched arrays per added curve, plus Plotly's line, marker, error-bar and SVG state. Removing or clearing curves releases collection references. Closing or replacing the revision navigates away from the previous figures.
+
+### Reproduce the baseline
+
+```sh
+uv run --locked python -m pytest -q
+uv run --locked python tests/browser_smoke.py
+uv run --locked python tests/performance.py --browser --repeat 3 --output /tmp/rt4-phase1e.json
+```
+
+- The five-observation baseline uses the bundled Cep A files directly. The larger cases use disposable 2,048-channel scaling fixtures with those five genuine intensity profiles and synthetic time metadata. Dates span approximately 12 years, include irregular spacing and one duplicated date per 17 observations, and arrive out of chronological order. Each repetition starts a fresh four-thread Waitress server and a disposable Firefox profile. Files are created and warmed before timing. Source FITS checksums and the viewer and SALSA revisions are recorded in the JSON. `--counts`, `--repeat`, `--firefox`, and `--memory-budget-mib` allow runs at different scales and simulated budgets. Keep the fixtures, operation sequence and measurement definitions when comparing the replacement renderer.
+- The HTTP driver sends multipart data over loopback and reads the body in chunks. TTFB is approximated by arrival of response headers. Transfer time covers reading the body after the headers. The client asks for gzip and records response encoding and actual body bytes. The server traces distinguish ingress and worker queue time, Flask parsing, SALSA decode within total dataset construction, matrix/curve execution, JSON serialization, Waitress output-buffer enqueue and export generation. The browser verifies the heatmap raster, SVG traces, error bars and linked selection. It records browser parsing by timing `JSON.parse` after reading science response text, which materializes the text explicitly in the instrumented run. Plotly timings are API promise duration. Interaction times include the driver and its observation interval. Pan includes a 120 ms drag. Normalization substage timers instrument the original implementation and preserve its arithmetic.
+- Separate memory samples are taken every 25 ms. Server RSS counts physical resident pages of the Waitress process. Browser tree RSS sums Firefox and its descendants and can count shared pages more than once. Available RAM is system-wide and scratch sampling records allocated blocks of open server temporary files on Linux. Sampling can miss very short peaks. A post-close RSS value includes memory held by allocators for reuse and does not by itself identify a leak.
+### Measured baseline
+
+Timed stages below use milliseconds unless marked otherwise. Values are medians, with observed ranges in parentheses for the main end-to-end timings and selected allocations. The raw run captures the remaining ranges and per-operation measurements.
+
+**Upload and revision lifecycle**
+
+| Epochs | Upload | Waitress ingress + queue | Multipart parse | Build incl. SALSA | SALSA decode | Replace same size | Close |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 5 | 15.1 (14.9–19.8) | 0.5 | 2.2 | 10.4 | 3.8 | 13.5 | 0.6 |
+| 512 | 832.0 (829.5–851.6) | 12.1 | 41.9 | 773.3 | 300.9 | 814.6 | 1.4 |
+| 1,000 | 1635.4 (1619.6–1638.4) | 22.5 | 79.8 | 1529.6 | 589.2 | 1624.3 | 1.9 |
+| 3,600 | 5827.7 (5761.0–5844.2) | 78.8 | 279.5 | 5464.5 | 2123.2 | 5827.4 | 5.5 |
+| 10,000 | 16299.8 (16112.1–16393.3) | 225.1 | 775.7 | 15287.9 | 5951.2 | 16200.0 | 15.3 |
+
+**Server process RSS and allocated scratch blocks in MiB**
+
+| Epochs | Upload scratch peak | Before upload RSS | Loaded RSS | Upload peak RSS | Matrix peak RSS | Replace peak RSS | After close RSS |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 5 | 0.0 | 98.8 | 101.4 | 101.4 | 104.5 | 105.5 | 105.5 |
+| 512 | 25.4 | 98.8 | 129.3 | 129.3 | 206.7 | 167.3 | 167.1 |
+| 1,000 | 49.6 | 98.8 | 157.3 | 157.3 | 309.2 | 228.9 | 228.9 |
+| 3,600 | 178.5 | 98.8 | 296.6 | 296.6 | 841.5 | 494.9 | 494.9 |
+| 10,000 | 495.9 | 98.8 | 639.0 | 639.0 | 2190.5 | 1188.3 | 1174.1 |
+
+**Dynamic API and transport**
+
+| Epochs | Body MiB | Matrix compute | JSON serialize | Output enqueue | TTFB | Transfer | Total HTTP | Firefox parse |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 5 | 0.24 | 2.2 | 3.4 | 0.1 | 6.6 (6.5–10.6) | 0.1 | 6.7 | 1.0 |
+| 512 | 19.87 | 98.5 | 243.4 | 3.4 | 346.9 (342.1–349.5) | 3.3 | 350.3 | 77.0 |
+| 1,000 | 38.78 | 175.8 | 473.6 | 7.4 | 659.7 (650.4–677.8) | 6.0 | 665.7 | 145.0 |
+| 3,600 | 139.49 | 611.5 | 1674.7 | 29.2 | 2330.4 (2323.7–2335.7) | 21.8 | 2352.2 | 514.0 |
+| 10,000 | 387.39 | 1689.0 | 4648.5 | 69.3 | 6437.5 (6401.7–6695.0) | 58.5 | 6495.0 | 1479.0 |
+
+**Single spectrum, light curve and export**
+
+| Epochs | Spectrum HTTP | Light curve HTTP | Spectrum KiB | Light curve KiB | TXT generation | CSV generation | Three-channel ZIP |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 5 | 4.6 | 2.5 | 198.0 | 1.6 | 12.5 | 1.8 | 3.7 |
+| 512 | 4.6 | 13.9 | 198.0 | 106.1 | 10.2 | 85.0 | 105.5 |
+| 1,000 | 4.7 | 26.2 | 198.0 | 206.3 | 10.2 | 168.8 | 206.0 |
+| 3,600 | 5.2 | 89.5 | 198.0 | 742.1 | 10.0 | 600.4 | 762.3 |
+| 10,000 | 5.5 | 245.2 | 198.0 | 2066.5 | 10.4 | 1725.0 | 2137.7 |
+
+**Firefox from file selection to rendered workspace and plot updates**
+
+| Epochs | Usable workspace (s) | Initial heatmap | Spectrum preview | Light preview | Polarization | Linear → log | Log → linear | Palette |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 5 | 0.49 (0.45–0.53) | 22 | 33 | 15 | 126 | 21 | 23 | 14 |
+| 512 | 1.92 (1.91–1.93) | 89 | 35 | 30 | 645 | 114 | 93 | 82 |
+| 1,000 | 3.39 (3.37–3.46) | 141 | 26 | 43 | 1158 | 189 | 147 | 165 |
+| 3,600 | 11.27 (11.18–11.30) | 400 | 28 | 90 | 3937 | 660 | 476 | 466 |
+| 10,000 | 30.03 (29.69–30.46) | 1029 | 28 | 211 | 10645 | 1841 | 1299 | 1207 |
+
+**Firefox interaction and revision changes**
+
+| Epochs | Zoom | Pan | Crosshair + linked previews | Connect points | Spectrum add | Spectrum remove | Light add | Light remove | Theme | Replace with 1 | Close |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 5 | 132 | 159 | 281 | 9 | 265 | 75 | 268 | 72 | 60 | 384 | 90 |
+| 512 | 218 | 215 | 264 | 21 | 254 | 65 | 272 | 66 | 189 | 376 | 87 |
+| 1,000 | 360 | 275 | 304 | 28 | 268 | 71 | 298 | 75 | 323 | 400 | 89 |
+| 3,600 | 828 | 565 | 591 | 75 | 302 | 72 | 375 | 76 | 977 | 405 | 88 |
+| 10,000 | 2115 | 1335 | 1274 | 213 | 385 | 76 | 781 | 101 | 2531 | 423 | 88 |
+
+**Firefox process-tree RSS in MiB**
+
+| Epochs | Before selection | Peak | After close |
+| ---: | ---: | ---: | ---: |
+| 5 | 972 | 1558 (1556–1596) | 1529 |
+| 512 | 976 | 1795 (1763–1801) | 1741 |
+| 1,000 | 971 | 2010 (2005–2016) | 1657 |
+| 3,600 | 975 | 2900 (2844–3051) | 2229 |
+| 10,000 | 978 | 4584 (4468–4591) | 3274 |
+
+**Normalization and color updates**
+
+| Epochs | Full buffer MiB | Full RMS | Full alloc | Full copy | Full percentile | Zoom buffer KiB | Zoom copy | Zoom percentile | First log trace | Plotly color update |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 5 | 0.08 | 0.00 | 0.00 (0.00–0.00) | 0.00 | 0.00 | 2.7 | 0.00 | 0.00 | 1 | 15 |
+| 512 | 8.00 | 0.00 | 0.00 (0.00–0.00) | 6.00 | 1.00 | 10.9 | 0.00 | 0.00 | 14 | 91 |
+| 1,000 | 15.62 | 0.00 | 0.00 (0.00–0.00) | 7.00 | 11.00 | 10.9 | 0.00 | 0.00 | 22 | 148 |
+| 3,600 | 56.25 | 0.00 | 0.00 (0.00–35.00) | 37.00 | 33.00 | 10.9 | 0.00 | 0.00 | 77 | 534 |
+| 10,000 | 156.25 | 0.00 | 0.00 (0.00–43.00) | 65.00 | 83.00 | 10.9 | 0.00 | 0.00 | 222 | 1555 |
+
+The run used Fedora Linux 44, kernel 7.3.7, an Intel Core i7-13650HX with 20 available logical CPUs, 31.0 GiB physical RAM and 17.1 GiB available at suite start. The visible cgroup and address-space limits were unlimited, and `/tmp` was tmpfs with 13.0 GiB free. Versions were Python 3.13.13, Firefox 161.0 in headless mode, Plotly 6.9.0, Waitress 3.0.2, and SALSA `4be8bd2bdfc1f549493a51cc616b4959abb8ff22`. The app ran from the Phase 1E working tree on `17ed58eb6e0a6e2d8238d1b3f1e384bcd4b85faa`. Firefox exposed WebGL2 and an 8,192-pixel maximum texture dimension and reported an Intel renderer. Hardware acceleration was not independently confirmed.
+
+The median fresh Waitress startup through the first HTTP response was 340 ms (334–432 ms). All three browser runs at each of the five sizes verified the rendered plots and finished the interaction sequence. Some pointer-pan measurements retried the initial drag. The recorded pan time covers the successful drag. Transport negotiated no compression, so the body sizes in the dynamic table are also the transferred payload sizes. Browser Resource Timing additionally counts headers. Visible-bin selection and restricted percentile work generally fell below the browser timer's 1 ms resolution. At 10,000 epochs the normalization array shrank from 156.25 MiB to 10.9 KiB on the restricted viewport. The full copy and percentile medians were 65 and 83 ms. Plotly's first color update still took about 1.56 s, and the restricted zoom interaction took about 2.12 s including its trailing update. The 10,000-epoch upload increased retained server RSS by about 540 MiB. The dynamic response peaked roughly 1.5 GiB above that retained level. These measurements support the shape-based estimates while leaving headroom for larger records, varied floating-point text and allocator peaks.
+
+### Concurrent workspaces
+
+The two clients each used a 512-observation dataset and separate signed sessions. The default configuration and a managed 180 MiB incremental memory budget each ran one diagnostic pass. Rates count successful operations. Response times are per client, with status shown for the rejected request. The complete suite also ran this workload once per budget. [Machine-readable baseline](tests/phase_1e_baseline.json)
+
+| Paired operation | Default latency (ms) | Default success/s | Default peak RSS (MiB) | 180 MiB latency (ms) | 180 MiB success/s | 180 MiB peak RSS (MiB) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Simultaneous uploads | 1,865 / 1,867 | 1.07 | 159 | 2,322 / 2,320 | 0.86 | 159 |
+| Simultaneous matrices | 886 / 503 | 2.26 | 251 | 14 (503) / 446 | 2.24 | 237 |
+| Light-curve ZIP with matrix | 583 / 569 | 3.43 | 309 | 581 / 565 | 3.44 | 304 |
+| Same-size replacement with matrix | 1,481 / 452 | 1.35 | 341 | 1,584 / 442 | 1.26 | 292 |
+| Close both workspaces (303) | 2.9 / 2.9 | 604 | 289 | 3.5 / 3.2 | 542 | 231 |
+
+The rejected matrix needed an estimated 135.3 MiB. The competing reservation held 135.3 MiB, leaving 44.7 MiB available under the configured budget. The retry succeeded in 432 ms after the competing response finished. Both revisions remained accessible to their owners. Both close operations completed. RSS continued to include reusable allocator memory after close. To repeat the diagnostic pass independently, use `uv run --locked python tests/performance.py --concurrency-only --output /tmp/rt4-phase1e-contention.json`.
+
+### Phase 1F implications
+
+- At 10,000 epochs, JSON serialization took 4.65 s and Firefox spent 1.48 s parsing the 387.39 MiB matrix body for a single polarization. A contiguous 64-bit matrix of the same shape would be 156.25 MiB, about 60% less payload. A 32-bit visualization matrix would be 78.125 MiB, about 80% less. These are size estimates before headers and any transport compression. Binary native arrays can avoid Python float boxing, temporary serialization text and JavaScript nested-number arrays. Keep full scientific precision and SALSA's native arrays for analysis and export. Use 32-bit visualization buffers where the data and view permit it. Retain velocity and UTC MJD axes with their conventions and preserve enough precision when mapping them to GPU coordinates.
+- A WebGL2 heatmap can keep samples in tiled textures and apply linear or logarithmic palette mapping in the shader. This removes the separate full log matrix, which represents at least another 156.25 MiB of numeric values at 10,000 epochs under 64-bit storage. Changing a palette or a normalization bound can then update shader state. Keep exact visible-bin and desktop-compatible RMS and percentile behavior, and measure staging and graphics memory separately. Probe supported texture formats and dimensions. A 10,000-epoch matrix already exceeds the measured browser's 8,192-pixel limit on one axis. Tiles need correct edge mapping and cross-tile hit testing. Restore the renderer from revision-scoped arrays after context loss and release textures, buffers and outstanding work on close or replacement.
+- Replace all plot surfaces. GPU-backed line, point and error-bar rendering can reduce per-sample SVG work on linked and collected light curves. Canvas 2D can draw axes, legends and overlays. Use shared coordinate transforms and the established rules for pan, zoom, hover, persistent selection and duplicate epochs. Preserve interaction semantics, missing-sample breaks, labels, error bars and keyboard actions. Test small and large viewports, graphics capability failures and context recovery in real browsers.
+- Dataset and revision identity, scientific selection, curve collections, color statistics and bounds policy, export formatters, shortcuts and theme tokens can carry forward. Renderer-specific work includes Plotly's calculated bin conversion, figure updates, crosshair overlays, hover and drag handling. The baseline uses the existing Plotly implementation throughout.
+
+
+### Verification
+
+- **40 application tests passed** with `uv run --locked --offline python -m pytest -q`. Targeted cases cover cgroup v1/v2 and parent headroom, missing metrics, address-space and disk constraints, configurable margins, concurrent reservations and operation limits, staged and compressed FITS loading, failed uploads and replacements, the existing 1,025-file upload, science and export rejection, response closure, session isolation and workspace cleanup.
+- Offline Firefox and Waitress passed the Phase 1D browser regression and the resource feedback checks. A rejected upload left the previous rendered revision and its plots intact. An admitted replacement whose matrix exceeded the managed memory budget showed an explicit error and kept the individual previews usable.
+- Clean pip and uv wheel environments passed dependency checks and the blocked-socket FITS startup, heatmap and CSV export smoke. The offline verification used wheel artifacts for the locked dependencies and the two exact Git revisions. The wheel contains the admission code and local browser assets, and the packaged Tailwind stylesheet matches the repository bytes.

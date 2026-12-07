@@ -25,14 +25,20 @@ from sys import argv
 from time import sleep
 from waitress import serve
 from rt4_simple_fits_viewer import create_app
+from rt4_simple_fits_viewer.main import routes
 
-app = create_app([Path(path) for path in argv[2:]])
+constrained = argv[2:3] == ["--constrained"]
+config = {"RESOURCE_MEMORY_BUDGET": 1750 * 1024, "RESOURCE_TEMP_BUDGET": 1024 * 1024} if constrained else {}
+app = create_app([Path(path) for path in argv[2:] if path != "--constrained"], config)
 
-@app.before_request
-def observe_upload():
+load_dataset = routes.load_dataset
+
+def observe_upload(*args, **kwargs):
     if request.endpoint == "main.load_fits_file":
-        request.files
         sleep(0.7)
+    return load_dataset(*args, **kwargs)
+
+routes.load_dataset = observe_upload
 
 serve(app, listen=f"127.0.0.1:{argv[1]}")
 """
@@ -844,6 +850,39 @@ def assert_cancel_zoom(browser):
     assert browser.js(f"return {p}._fullLayout.xaxis.range") == initial
 
 
+def smoke_resource_errors(browser, url, oversized):
+    browser.command("WebDriver:Navigate", url=url)
+    browser.files(SAMPLES[0])
+    browser.click("#submit-files")
+    browser.until(PLOTS_READY, "An admitted initial observation did not render")
+    revision = browser.js("return document.getElementById('viewer').dataset.datasetUrl")
+    browser.click("#open-loader")
+    browser.files(oversized)
+    browser.click("#submit-files")
+    browser.until("""
+        const error = document.querySelector('#upload-error');
+        return !error.hidden && error.textContent.includes('temporary storage') &&
+            error.textContent.includes('Estimated requirement') &&
+            document.querySelector('#upload-status').textContent === '';
+    """, "Replacement did not report storage rejection or kept showing validation")
+    assert browser.js("return document.getElementById('viewer').dataset.datasetUrl") == revision
+    assert browser.js("return !!document.querySelector('#dynamic-spectrum-chart .heatmaplayer image')")
+    browser.click("[data-close-loader]")
+    browser.click("#open-loader")
+    browser.js("document.querySelectorAll('#selected-files button').forEach(button => button.click())")
+    browser.files(*SAMPLES)
+    browser.click("#submit-files")
+    browser.until("""
+        const status = document.querySelector('#dynamic-status');
+        const plot = document.querySelector('#dynamic-spectrum-chart');
+        return status.dataset.error !== undefined && status.textContent.includes('memory') &&
+            status.textContent.includes('Estimated requirement') && plot.hidden &&
+            !document.querySelector('#spectrum-chart').hidden && !document.querySelector('#light-curve-chart').hidden;
+    """, "Matrix rejection did not settle with a visible resource error and independent previews")
+    assert browser.js("return document.getElementById('viewer').dataset.datasetUrl") != revision
+    print("Firefox passed resource error feedback and preserved the rendered revision after a rejected replacement")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--python", default=sys.executable, help="Python with the viewer installed")
@@ -902,6 +941,21 @@ with fits.open(argv[1]) as hdus:
                     smoke(browser, url, screenshots, bad)
                     smoke_object_labels(browser, alias)
                     smoke_phase_1d(browser, downloads, screenshots)
+                    constrained_port = free_port()
+                    oversized = root / "oversized.fits"
+                    with oversized.open("wb") as file:
+                        file.truncate(2 * 1024 * 1024)
+                    with process([args.python, "-c", SERVER, str(constrained_port), "--constrained"],
+                                 root / "constrained.log", root):
+                        constrained_url = f"http://127.0.0.1:{constrained_port}/"
+                        def server_ready():
+                            try:
+                                with urlopen(constrained_url, timeout=.5):
+                                    return True
+                            except OSError:
+                                return False
+                        wait_for(server_ready, "Constrained Waitress failed to start")
+                        smoke_resource_errors(browser, constrained_url, oversized)
                     browser.command("WebDriver:DeleteSession")
 
         # A separate seed server exercises the CLI-equivalent initial FITS path.

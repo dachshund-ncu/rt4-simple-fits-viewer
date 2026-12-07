@@ -1,5 +1,6 @@
 import argparse
 import os
+from math import ceil
 import webbrowser
 from threading import Timer
 from rt4_simple_fits_viewer import create_app
@@ -66,7 +67,9 @@ def main():
         # Waitress requires an integer and rejects sizes at or above it.
         # Allow every body size representable by a signed 64-bit file offset.
         max_body_size = 2 ** 63
-    serve(app=app, host=args.host, port=args.port, max_request_body_size=max_body_size)
+    cpus = app.extensions["resources"].measure().cpus
+    threads = min(8, max(1, ceil(cpus))) if cpus is not None else 2
+    serve(app=app, host=args.host, port=args.port, max_request_body_size=max_body_size, threads=threads)
 
 
 if __name__ == "__main__":

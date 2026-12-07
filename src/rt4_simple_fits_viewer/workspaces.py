@@ -1,4 +1,4 @@
-"""Bounded browser workspaces for the single-process viewer."""
+"""Browser workspaces for the single-process viewer."""
 
 from dataclasses import dataclass
 from threading import Lock
@@ -47,7 +47,7 @@ class Workspaces:
             if dataset is None:
                 self._entries.pop(owner, None)
                 return None
-            if entry is None and len(self._entries) >= capacity:
+            if entry is None and capacity is not None and len(self._entries) >= capacity:
                 raise ViewerError("workspace_limit", "All workspace slots are in use. Close a dataset or try again later.", 503)
             revision = Revision(dataset, uuid4().hex)
             self._entries[owner] = revision, now

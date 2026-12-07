@@ -114,11 +114,64 @@ async function startViewer(url) {
         return {url: state.dataset.export_urls[light ? "light" : key], light, values};
     });
 
+    function failureText(error) {
+        if (error instanceof RangeError) return "The browser could not allocate or render this result. Free browser memory and reload the workspace.";
+        return error.message || "The viewer could not render this result.";
+    }
+
     async function readJSON(endpoint, signal) {
         const response = await fetch(endpoint, {signal});
-        const data = await response.json();
+        let data;
+        try {
+            data = await response.json();
+        } catch (error) {
+            if (signal?.aborted || error instanceof RangeError) throw error;
+            throw new Error(response.ok ? "The browser could not read the scientific response. Reload the workspace to retry."
+                : `The viewer request failed (HTTP ${response.status}). Try again.`);
+        }
         if (!response.ok) throw new Error(data.error?.message || "The viewer request failed.");
         return data;
+    }
+
+    function failPlot(key, error) {
+        const plot = plots[key];
+        plot.node.hidden = true;
+        plot.status.dataset.error = "";
+        plot.status.textContent = failureText(error);
+        setPlotControls(key, false);
+        if (key === "light") {
+            readout.textContent = "Channel unavailable";
+            state.velocity = null;
+        }
+        // Drop the failed figure and any large arrays still referenced by Plotly.
+        plot.interaction?.abort();
+        if (key === "dynamic") {
+            pointerDown = pendingColorUpdate = false;
+            clearTimeout(colorTimer);
+        }
+        plot.ready = false;
+        plot.data = plot.color = plot.colorStats = plot.render = null;
+        if (plot.node.data) Plotly.purge(plot.node);
+    }
+
+    function failWorkspace(workspace, error) {
+        workspace.node.hidden = true;
+        workspace.ready = false;
+        workspace.dirty = true;
+        actionStatus.textContent = failureText(error);
+    }
+
+    async function changePlot(plot, operation) {
+        const previous = plot.render;
+        const request = plot.request;
+        try {
+            await operation();
+        } catch (error) {
+            if (previous !== plot.render || request !== plot.request) return;
+            const key = Object.keys(plots).find(key => plots[key] === plot);
+            if (key) failPlot(key, error);
+            else failWorkspace(plot, error);
+        }
     }
 
     function epochCoordinates(ids) {
@@ -174,13 +227,15 @@ async function startViewer(url) {
         const map = plots.dynamic.node;
         if (plots.dynamic.ready && !map.hidden) {
             const column = map.data[0].meta.indexOf(state.id);
-            Plotly.relayout(map, {shapes: heatmapInteraction.shapes(map, column, state.channel)});
+            changePlot(plots.dynamic, () => Plotly.relayout(map, {
+                shapes: heatmapInteraction.shapes(map, column, state.channel),
+            }));
         }
         for (const key of ["spectrum", "light"]) {
             const plot = plots[key];
             if (!plot.ready || plot.node.hidden || !plot.data) continue;
             const marker = selectionMarker(key, plot.data);
-            Plotly.restyle(plot.node, {x: [marker.x], y: [marker.y]}, [1]);
+            changePlot(plot, () => Plotly.restyle(plot.node, {x: [marker.x], y: [marker.y]}, [1]));
         }
     }
 
@@ -215,7 +270,7 @@ async function startViewer(url) {
             await plot.render?.catch(() => {});
             if (!plot.ready) continue;
             const colors = palette();
-            await Plotly.relayout(plot.node, {
+            await changePlot(plot, () => Plotly.relayout(plot.node, {
                 paper_bgcolor: colors.background, plot_bgcolor: colors.background,
                 "font.color": colors.foreground, "legend.bgcolor": colors.background,
                 "hoverlabel.bgcolor": colors.hover, "hoverlabel.bordercolor": colors.border,
@@ -223,13 +278,13 @@ async function startViewer(url) {
                 "xaxis.gridcolor": colors.grid, "yaxis.gridcolor": colors.grid,
                 "xaxis.zerolinecolor": colors.border, "yaxis.zerolinecolor": colors.border,
                 "xaxis.spikecolor": color("--crosshair"), "yaxis.spikecolor": color("--crosshair"),
-            });
+            }));
             const previewKey = ["spectrum", "light"].find(key => plots[key] === plot);
-            if (previewKey && plot.node.data.length) {
+            if (previewKey && plot.ready && plot.node.data?.length) {
                 const tint = traceColors()[state.polarization];
                 const update = {"line.color": tint, "marker.color": tint};
                 if (previewKey === "light") update["error_y.color"] = tint;
-                await Plotly.restyle(plot.node, update, [0]);
+                await changePlot(plot, () => Plotly.restyle(plot.node, update, [0]));
             }
         }
     });
@@ -244,8 +299,10 @@ async function startViewer(url) {
         delete plot.status.dataset.error;
         try {
             const data = await readJSON(endpoint, controller.signal);
-            if (controller.signal.aborted || data.revision !== state.dataset.revision ||
-                data.dataset_id !== state.dataset.dataset_id) return;
+            if (controller.signal.aborted) return;
+            if (data.revision !== state.dataset.revision || data.dataset_id !== state.dataset.dataset_id) {
+                throw new Error("The dataset changed. Reload the workspace to retrieve its current data.");
+            }
             // Plotly renders asynchronously. Finish any in-flight render before replacing it.
             await plot.render?.catch(() => {});
             if (controller.signal.aborted) return;
@@ -265,10 +322,7 @@ async function startViewer(url) {
             updateMarkers();
         } catch (error) {
             if (controller.signal.aborted) return;
-            plot.node.hidden = true;
-            plot.status.dataset.error = "";
-            if (key === "light") readout.textContent = "Channel unavailable";
-            plot.status.textContent = error.message;
+            failPlot(key, error);
         }
     }
 
@@ -330,7 +384,7 @@ async function startViewer(url) {
     connectPreview.addEventListener("change", () => {
         const plot = plots.light;
         if (plot.ready && !plot.node.hidden) {
-            Plotly.restyle(plot.node, {mode: lightCurveMode(connectPreview.checked)}, [0]);
+            changePlot(plot, () => Plotly.restyle(plot.node, {mode: lightCurveMode(connectPreview.checked)}, [0]));
         }
     });
 
@@ -350,7 +404,7 @@ async function startViewer(url) {
 
     const curveColors = ["#467fbd", "#bf497a", "#36895a", "#b57521", "#9164bf", "#b14e48"];
 
-    function renderWorkspace(key) {
+    async function renderWorkspace(key) {
         const workspace = workspaces[key];
         const {tools, curves} = workspace;
         const legend = tools.querySelector("[data-legend]");
@@ -359,19 +413,34 @@ async function startViewer(url) {
             ? `${curves.length} curve${curves.length === 1 ? "" : "s"}` : "No curves added";
         if (!workspace.dirty || panels.dataset.view !== key) return;
         workspace.dirty = false;
-        const scatter = key === "light";
-        const connected = scatter && tools.querySelector("[data-connect]").checked;
-        const traces = curves.map(({data, polarization, name, uid}, index) => ({
-            ...lineTrace(data, polarization, scatter, curveColors[index % curveColors.length], connected),
-            name, uid,
-        }));
-        const figure = layout(key, scatter ? timeAxis() : velocityAxis, {
-            title: {text: curves.length ? amplitudeLabel(curves[0].data) : "Amplitude"},
-        });
-        figure.showlegend = curves.length > 0 && legend.checked;
-        workspace.render = Plotly.react(workspace.node, traces, figure, config);
-        workspace.ready = true;
-        reset.disabled = false;
+        const draw = workspace.draw = (workspace.draw ?? 0) + 1;
+        try {
+            await workspace.render?.catch(() => {});
+            if (draw !== workspace.draw) return;
+            if (panels.dataset.view !== key) {
+                workspace.dirty = true;
+                return;
+            }
+            workspace.node.hidden = false;
+            const scatter = key === "light";
+            const connected = scatter && tools.querySelector("[data-connect]").checked;
+            const traces = curves.map(({data, polarization, name, uid}, index) => ({
+                ...lineTrace(data, polarization, scatter, curveColors[index % curveColors.length], connected),
+                name, uid,
+            }));
+            const figure = layout(key, scatter ? timeAxis() : velocityAxis, {
+                title: {text: curves.length ? amplitudeLabel(curves[0].data) : "Amplitude"},
+            });
+            figure.showlegend = curves.length > 0 && legend.checked;
+            workspace.render = Plotly.react(workspace.node, traces, figure, config);
+            const render = workspace.render;
+            await render;
+            if (draw !== workspace.draw) return;
+            workspace.ready = true;
+            reset.disabled = false;
+        } catch (error) {
+            if (draw === workspace.draw) failWorkspace(workspace, error);
+        }
     }
 
     for (const [key, workspace] of Object.entries(workspaces)) {
@@ -392,7 +461,7 @@ async function startViewer(url) {
         workspace.tools.querySelector("[data-legend]").addEventListener("change", changed);
         workspace.tools.querySelector("[data-connect]")?.addEventListener("change", event => {
             if (workspace.ready && workspace.curves.length) {
-                Plotly.restyle(workspace.node, {mode: lightCurveMode(event.target.checked)});
+                changePlot(workspace, () => Plotly.restyle(workspace.node, {mode: lightCurveMode(event.target.checked)}));
             }
         });
     }
@@ -445,10 +514,10 @@ async function startViewer(url) {
             workspace.curves.push({data, polarization: selected.polarization,
                 name: `${safeLabel} · ${selected.polarization}`, uid: String(nextCurveId++)});
             workspace.dirty = true;
-            renderWorkspace(key);
             actionStatus.textContent = `Curve added to ${title}.`;
+            await renderWorkspace(key);
         } catch (error) {
-            if (workspace.generation === generation) actionStatus.textContent = error.message;
+            if (workspace.generation === generation) actionStatus.textContent = failureText(error);
         }
     });
     document.addEventListener("pointerdown", event => {
@@ -487,7 +556,7 @@ async function startViewer(url) {
     }
 
     function selectObservation(id) {
-        if (!state.observations.has(id) || id === state.id) return;
+        if (!state.observations.has(id) || (id === state.id && plots.spectrum.status.dataset.error === undefined)) return;
         state.id = id;
         for (const [key, button] of state.buttons) {
             button.classList.toggle("active", key === id);
@@ -562,13 +631,17 @@ async function startViewer(url) {
                 return;
             }
             if (!plot.ready || plot.node.hidden) return;
-            const previous = plot.color;
-            const current = viewportColor(plot.data, heatmapInteraction.visibleRegion(plot.node));
-            if (previous.z === current.z && previous.zmin === current.zmin && previous.zmax === current.zmax &&
-                previous.colorscale.join() === current.colorscale.join()) return;
-            plot.color = current;
-            plot.render = heatmapInteraction.updateColor(plot.node, current, previous);
-            await plot.render;
+            try {
+                const previous = plot.color;
+                const current = viewportColor(plot.data, heatmapInteraction.visibleRegion(plot.node));
+                if (previous.z === current.z && previous.zmin === current.zmin && previous.zmax === current.zmax &&
+                    previous.colorscale.join() === current.colorscale.join()) return;
+                plot.color = current;
+                plot.render = heatmapInteraction.updateColor(plot.node, current, previous);
+                await plot.render;
+            } catch (error) {
+                failPlot("dynamic", error);
+            }
         }, delay);
     }
 
@@ -695,10 +768,12 @@ async function startViewer(url) {
             }
         });
         if (key === "dynamic") {
-            heatmapInteraction.bindContextMenu(node, openMenu);
-            node.addEventListener("pointerdown", event => { pointerDown = event.button === 0; });
+            plots.dynamic.interaction = new AbortController();
+            const {signal} = plots.dynamic.interaction;
+            heatmapInteraction.bindContextMenu(node, openMenu, signal);
+            node.addEventListener("pointerdown", event => { pointerDown = event.button === 0; }, {signal});
             for (const event of ["pointerup", "pointercancel"]) {
-                document.addEventListener(event, finishPointer, true);
+                document.addEventListener(event, finishPointer, {capture: true, signal});
             }
             node.on("plotly_relayout", event => {
                 const timeChanged = linkRange(event, "xaxis", "epochRange", "light");
@@ -745,7 +820,7 @@ async function startViewer(url) {
         selectObservation(observations[0].id);
         loadMatrix();
     } catch (error) {
-        byId("dataset-status").textContent = error.message;
+        byId("dataset-status").textContent = failureText(error);
         for (const plot of Object.values(plots)) plot.status.textContent = "";
     }
 }

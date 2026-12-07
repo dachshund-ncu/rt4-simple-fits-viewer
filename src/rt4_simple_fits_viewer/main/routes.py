@@ -6,7 +6,8 @@ from secrets import compare_digest, token_hex
 from flask import Blueprint, current_app, jsonify, redirect, render_template, request, send_file, session, url_for
 from werkzeug.exceptions import RequestEntityTooLarge
 
-from ..datasets import ViewerError, load_dataset
+from ..datasets import STORAGE_FULL, ViewerError, load_dataset
+from ..uploads import READ_BLOCK, UploadSpool
 
 bp = Blueprint("main", __name__)
 BRAND = {
@@ -34,19 +35,16 @@ def replace_revision(expected, dataset):
     )
 
 
-def admit(sources):
-    slots = current_app.extensions["fits_load_slots"]
-    if not slots.acquire(blocking=False):
-        raise ViewerError("load_busy", "Other datasets are loading. Try again shortly.", 503)
-    try:
-        return load_dataset(
+def admit(expected, sources):
+    with current_app.extensions["resources"].begin("load") as reservation:
+        dataset = load_dataset(
             sources,
             max_files=current_app.config["FITS_MAX_FILES"],
             max_bytes=current_app.config["FITS_MAX_BYTES"],
             max_samples=current_app.config["FITS_MAX_SAMPLES"],
+            reservation=reservation,
         )
-    finally:
-        slots.release()
+        return replace_revision(expected, dataset)
 
 
 def render_view(revision=None, message=None, status=200):
@@ -87,26 +85,62 @@ def index():
         initial = current_app.config["INITIAL_FITS"]
         if initial:
             try:
-                return render_view(replace_revision("", admit(initial)))
+                return render_view(admit("", initial))
             except ViewerError as exc:
                 return render_view(message=str(exc), status=exc.status)
+            except MemoryError:
+                return render_view(message="The server ran out of memory while loading the dataset.", status=503)
     return render_view(current_revision())
 
 
-def upload_error(message, status):
+def upload_error(message, status, code=None, details=None):
     if request.accept_mimetypes.best_match(["text/html", "application/json"]) == "application/json":
-        return jsonify(error={"message": message}), status
+        return jsonify(error={"message": message, "code": code, "resources": details}), status
     return render_view(current_revision(), message, status)
+
+
+def parse_upload(reservation):
+    length = request.content_length
+    limit = current_app.config["MAX_CONTENT_LENGTH"]
+    if limit is not None and length is not None and length > limit:
+        raise RequestEntityTooLarge()
+    budget = length or READ_BLOCK
+    multipart = request.mimetype == "multipart/form-data"
+    reservation.resize(memory=2 * budget + 4 * READ_BLOCK, temp=budget if multipart else 0)
+    if not multipart:
+        return check_mutation()
+    spool = UploadSpool(request.stream, reservation, length)
+    request.environ["rt4.upload_spool"] = spool
+    request.stream = spool
+    return check_mutation()
 
 
 @bp.post("/load_fits_file")
 def load_fits_file():
     try:
-        expected = check_mutation()
-        uploads = [file for file in request.files.getlist("fits_spectral_file") if file.filename]
-        replace_revision(expected, admit(uploads))
+        if not session.get("csrf"):
+            raise ViewerError("invalid_session", "Reload the viewer before changing your dataset.", 403)
+        with current_app.extensions["resources"].begin("upload") as reservation:
+            try:
+                expected = parse_upload(reservation)
+                uploads = [file for file in request.files.getlist("fits_spectral_file") if file.filename]
+                spool = request.environ.get("rt4.upload_spool")
+                if spool is not None:
+                    spool.file.flush()
+                reservation.materialized()
+                admit(expected, uploads)
+            finally:
+                spool = request.environ.pop("rt4.upload_spool", None)
+                if spool is not None:
+                    spool.file.close()
     except ViewerError as exc:
-        return upload_error(str(exc), exc.status)
+        return upload_error(str(exc), exc.status, exc.code, getattr(exc, "details", None))
+    except OSError as exc:
+        if exc.errno not in STORAGE_FULL:
+            raise
+        return upload_error("Temporary storage filled while parsing the upload. Free space and try again.", 503)
+    except MemoryError:
+        return upload_error("The server ran out of memory while loading the dataset. Close a dataset or choose a smaller series.", 503)
     if request.accept_mimetypes.best_match(["text/html", "application/json"]) == "application/json":
         return jsonify(location=url_for("main.index"))
     return redirect(url_for("main.index"), code=303)

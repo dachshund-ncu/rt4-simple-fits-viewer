@@ -78,12 +78,12 @@ heatmapInteraction.selectionRange = function (plot, axis, [first, last]) {
     return edges && [edges[first], edges[last + 1]];
 };
 
-heatmapInteraction.bindContextMenu = function (plot, openMenu) {
+heatmapInteraction.bindContextMenu = function (plot, openMenu, signal) {
     // Plotly's mouse handler can count right clicks towards its double-click zoom reset.
     plot.addEventListener("mousedown", event => {
         if (event.button === 2) event.stopPropagation();
-    }, true);
-    plot.addEventListener("contextmenu", openMenu);
+    }, {capture: true, signal});
+    plot.addEventListener("contextmenu", openMenu, {signal});
 };
 
 const logarithmicMatrices = new WeakMap();

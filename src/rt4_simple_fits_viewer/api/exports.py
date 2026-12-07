@@ -65,7 +65,7 @@ def flux_fields(samples, errors):
 
 def spectrum_table(dataset, observation_id, averaged, extension, separator, common_width):
     spectrum = dataset.spectrum(observation_id)
-    epoch = dataset.observation_ids.index(observation_id) + 1
+    epoch = dataset.observation_index(observation_id) + 1
     frame = spectrum.get_dataframe()
     velocities = frame["Velocity"]
     rms = [spectral_rms(getattr(spectrum, SAMPLE_ARRAYS[pol]), common_width) for pol in POLARIZATIONS]
@@ -124,8 +124,7 @@ def light_curve_table(dataset, cube, channel, extension, separator, include_iso,
     return f"{label}_lc_over_channel_{channel}.{extension}", output.getvalue()
 
 
-def scientific_export(dataset, kind, selection, extension, separator=",", include_iso=False):
-    """Format the selected observations or channels, independent of plot state."""
+def validate_selection(kind, selection, extension, separator, include_iso):
     if not isinstance(extension, str) or extension not in MIME_TYPES or separator not in (",", ";"):
         raise ViewerError("invalid_export_format", "Choose TXT or CSV and a supported separator.", 400)
     if type(include_iso) is not bool:
@@ -139,6 +138,12 @@ def scientific_export(dataset, kind, selection, extension, separator=",", includ
     if kind == "spectrum-preview" and len(ids) != 1:
         raise ViewerError("invalid_export_selection", "Select one observation for the spectrum preview.", 400)
 
+    return ids
+
+
+def scientific_export(dataset, kind, selection, extension, separator=",", include_iso=False):
+    """Format the selected observations or channels, independent of plot state."""
+    ids = validate_selection(kind, selection, extension, separator, include_iso)
     if kind == "light":
         cube, _ = series(dataset)
         width = min(len(s.velocity_table) for s in cube.spectra)
@@ -156,7 +161,7 @@ def scientific_export(dataset, kind, selection, extension, separator=",", includ
         names = set()
         for identifier, (name, content) in zip(ids, files):
             if name in names:
-                epoch = dataset.observation_ids.index(identifier) + 1
+                epoch = dataset.observation_index(identifier) + 1
                 name = f"epoch_{epoch}/{name}"
             names.add(name)
             archive.writestr(name, content.encode())
