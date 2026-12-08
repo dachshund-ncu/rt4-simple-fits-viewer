@@ -1,6 +1,6 @@
 [project]
 name = "rt4-simple-fits-viewer"
-version = "0.1.6"
+version = "0.2.0"
 description = "Simple FITS spectrum viewer for NCU RT4 radio telescope observations"
 readme = "README.md"
 requires-python = ">=3.11"

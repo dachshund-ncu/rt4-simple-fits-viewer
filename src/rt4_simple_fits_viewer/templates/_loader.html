@@ -6,13 +6,15 @@
     <input type="hidden" name="revision" value="{{ revision }}">
     <div id="drop-zone" class="drop-zone">
         <label for="fits-input" class="control picker">
-            {{ icon('files') }} Choose FITS files…
+            {{ icon('files') }} Choose files…
         </label>
-        <input id="fits-input" class="sr-only" type="file" name="fits_spectral_file" accept=".fits,.fit,.fts" multiple>
-        <p>Drop reduced RT4 FITS files here to add them to the selection.</p>
+        <input id="fits-input" class="sr-only" type="file" name="fits_spectral_file" multiple>
+        <p>Drop reduced RT4 FITS and optional auxiliary files here to add them to the selection.</p>
     </div>
     <div id="selection" class="file-selection" hidden>
         <p id="file-summary" class="muted text-xs" aria-live="polite"></p>
+        <p id="flag-summary" aria-live="polite"></p>
+        <button id="choose-flags" type="button" class="control" hidden>Choose flag file…</button>
         <ul id="selected-files" aria-label="Selected files"></ul>
     </div>
     <div class="flex flex-wrap items-center gap-2">
@@ -23,6 +25,16 @@
     </div>
     <p id="upload-error" class="notice" role="alert" {% if not message %}hidden{% endif %}>{{ message or '' }}</p>
 </form>
+<dialog id="flag-dialog" aria-labelledby="flag-title">
+    <h2 id="flag-title">Observation exclusions</h2>
+    <p>Choose one auxiliary file as the exclusion list, or continue without exclusions.</p>
+    <select id="flag-choice" class="control" aria-label="Flag file"></select>
+    <p id="flag-note" class="muted"></p>
+    <div class="flex gap-2">
+        <button id="flag-confirm" type="button" class="control primary">Continue</button>
+        <button id="flag-cancel" type="button" class="control">Cancel</button>
+    </div>
+</dialog>
 {% endmacro %}
 
 {% macro icon(name) %}

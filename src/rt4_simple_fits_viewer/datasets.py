@@ -92,6 +92,19 @@ def input_path(source, local, directory, size, remaining, reservation):
             path.unlink(missing_ok=True)
 
 
+def original_properties(path):
+    """Read only the desktop's relevant header cards, never observation paths."""
+    fields = {"OBJECT": "", "EQUINOX": "", "SRC_RA": "", "SRC_DEC": "",
+              "DATE-OBS": "", "FREQ": "Hz", "FRQ_BEG": "MHz", "FRQ_END": "MHz",
+              "FRQ_RANG": "MHz", "VSYS": "km/s", "DOPP_VSU": "km/s",
+              "DOPP_VOB": "km/s", "DOPP_VTO": "km/s", "MOLECULE": "",
+              "AZ": "deg", "Z": "deg", "TSYS": "K", "TSYS1": "K", "TSYS2": "K"}
+    with FITS(str(path)) as fits:
+        header = fits[1].read_header()
+        return {key + (f" ({unit})" if unit else ""): str(header[key])
+                for key, unit in fields.items() if key in header}
+
+
 def load_dataset(sources, *, max_files=None, max_bytes=None, max_samples=None, reservation=None):
     """Eagerly read paths or named uploads without retaining input handles."""
     if not sources:
@@ -126,6 +139,8 @@ def _decode_dataset(sources, sizes, max_samples, reservation, directory, pending
         try:
             if reservation is None:
                 spectrum = FitsSpectrum(str(source) if local else source)
+                if local:
+                    spectrum.viewer_properties = original_properties(source)
             else:
                 pending -= size * 2 + 4096
                 with input_path(source, local, directory, size, pending, reservation) as (path, decoded):
@@ -144,6 +159,7 @@ def _decode_dataset(sources, sizes, max_samples, reservation, directory, pending
                         raise ViewerError("too_many_samples", "The series exceeds the decoded channel limit. Load fewer observations.", 413)
                     reservation.resize(memory=pending + max(decoded * 4, rows * (2 * fields + 96)) + 256 * 1024)
                     spectrum = FitsSpectrum(str(path))
+                    spectrum.viewer_properties = original_properties(path)
                 reservation.resize(memory=pending + 256 * 1024)
         except EOFError:
             raise ViewerError("invalid_fits", f"{name} contains a truncated compressed FITS stream.") from None

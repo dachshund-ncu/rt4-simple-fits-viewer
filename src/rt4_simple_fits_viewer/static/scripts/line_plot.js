@@ -30,22 +30,22 @@ class LinePlot {
         }
     }
 
-    setData(traces, labels, showLegend, selection) {
+    setData(traces, labels, showLegend, selection, fitIndices = null) {
         this.traces = traces;
         this.showLegend = showLegend;
         this.selection = selection;
         this.hidden = new Set(traces.filter(trace => this.hidden.has(trace.id)).map(trace => trace.id));
-        this.fit(labels);
+        this.fit(labels, fitIndices);
     }
 
-    fit(labels = this.frame.labels) {
+    fit(labels = this.frame.labels, fitIndices = null) {
         let xMin = Infinity, xMax = -Infinity, yMin = Infinity, yMax = -Infinity;
         for (const trace of this.traces) {
             if (this.hidden.has(trace.id)) continue;
             const {x, y, error} = trace;
             xMin = Math.min(xMin, x[0]);
             xMax = Math.max(xMax, x.at(-1));
-            const [first, last] = this.selection?.indices ?? [0, y.length - 1];
+            const [first, last] = fitIndices ?? this.selection?.indices ?? [0, y.length - 1];
             for (let i = first; i <= last; i++) {
                 if (!Number.isFinite(y[i])) continue;
                 const spread = Number.isFinite(error?.[i]) ? error[i] : 0;

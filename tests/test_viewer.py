@@ -434,3 +434,74 @@ def test_upload_json_preserves_revision_on_failure(app):
     })
     assert response.status_code == 422 and "invalid.fits" in response.json["error"]["message"]
     assert dataset_url(client) == url
+
+
+@pytest.mark.parametrize("flag_name", ["flagged_obs.dat", "exclusions.custom"])
+def test_upload_exclusion_before_decode(app, flag_name):
+    client = app.test_client()
+    client.get("/")
+    with client.session_transaction() as session:
+        token = session["csrf"]
+    def submit(flag, revision=""):
+        return client.post("/load_fits_file", headers={"Accept": "application/json"}, data={
+            "csrf": token, "revision": revision,
+            "fits_spectral_file": [(BytesIO(b"bad"), "broken.fits"),
+                                   (BytesIO(b"ignored"), "notes.txt"),
+                                   (BytesIO(SAMPLES[0].read_bytes()), SAMPLES[0].name)],
+            "flag_file": (BytesIO(flag), flag_name),
+        })
+    response = submit(b"folder/broken.fits\r\n\nbroken.fits\nunmatched.fits\n")
+    assert response.status_code == 200 and response.json["excluded"] == 1
+    url = dataset_url(client)
+    manifest = client.get(url).json
+    assert [item["filename"] for item in manifest["observations"]] == [SAMPLES[0].name]
+    revision = url.rsplit("/", 1)[-1]
+    assert submit(b"broken.fits\n" + SAMPLES[0].name.encode(), revision).status_code == 422
+    assert submit(b"bad\x00", revision).status_code == 422
+    assert submit(b"", revision).status_code == 422
+    assert dataset_url(client) == url
+    assert app.test_client().get(url).status_code == 404
+    spectrum = read_science(client, manifest["observations"][0]["spectrum_url"])
+    assert spectrum["metadata"]["DATE-OBS"] == manifest["observations"][0]["utc"]
+
+
+def test_unselected_auxiliary_is_ignored(app):
+    client = app.test_client()
+    response = mutation(client, "/load_fits_file", [
+        ("flagged_obs.dat", SAMPLES[0].name.encode()), (SAMPLES[0].name, SAMPLES[0].read_bytes())
+    ])
+    assert response.status_code == 303
+    assert len(client.get(dataset_url(client)).json["observations"]) == 1
+
+
+def test_flag_list_compatibility_and_limits(app):
+    from rt4_simple_fits_viewer.flags import exclusions, MAX_FLAG_BYTES
+    from rt4_simple_fits_viewer.datasets import ViewerError
+
+    assert exclusions(BytesIO(b"\r\nfolder/a.fits\r\na.fits\n b.fits \n\t\n")) == {
+        "a.fits", " b.fits ", "\t"
+    }
+    assert exclusions(BytesIO(b"")) == set()
+    for content in (b"\x00", b"\xff", b"x" * (MAX_FLAG_BYTES + 1)):
+        with pytest.raises(ViewerError):
+            exclusions(BytesIO(content))
+
+    client = app.test_client()
+    assert upload(client, SAMPLES[0]).status_code == 303
+    old = dataset_url(client)
+    with client.session_transaction() as session:
+        token = session["csrf"]
+    for ordered in (SAMPLES[:2], list(reversed(SAMPLES[:2]))):
+        reply = client.post("/load_fits_file", headers={"Accept": "application/json"}, data={
+            "csrf": token, "revision": dataset_url(client).rsplit("/", 1)[-1],
+            "fits_spectral_file": [(BytesIO(path.read_bytes()), path.name) for path in ordered],
+            "flag_file": (BytesIO(SAMPLES[0].name.encode()), "manual.list"),
+        })
+        assert reply.status_code == 200 and reply.json["remaining"] == 1
+        with client.get(dataset_url(client)) as response:
+            manifest = response.json
+        assert [o["filename"] for o in manifest["observations"]] == [SAMPLES[1].name]
+        matrix = read_science(client, manifest["dynamic_url"])
+        assert matrix["observation_ids"] == [manifest["observations"][0]["id"]]
+        assert not app.extensions["resources"].active
+    assert client.get(old).status_code == 404

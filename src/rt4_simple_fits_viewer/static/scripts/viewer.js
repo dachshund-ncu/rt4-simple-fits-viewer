@@ -85,7 +85,7 @@ async function startViewer(url) {
             panel.toggleAttribute("data-active", panel.dataset.panel === view));
         byId("polarization").parentElement.hidden = view !== "dynamic";
         reset.hidden = view === "properties";
-        reset.title = view === "dynamic" ? "Fit the selected bounds in the linked plots" : "Fit the plots in this view";
+        reset.title = view === "dynamic" ? "Fit the complete dynamic spectrum and reset analysis bounds" : "Fit the plots in this view";
         closeMenu();
         rangeMenu.open = false;
         if (workspaces[view]) renderWorkspace(view);
@@ -442,10 +442,18 @@ async function startViewer(url) {
         const {chart, data} = plots[key];
         const scatter = key === "light";
         const trace = canvasTrace(data, state.polarization, scatter, traceColors()[state.polarization], connectPreview.checked);
-        const selection = plots.dynamic.chart && plotSelection(scatter ? "x" : "y");
+        const selection = plotSelection(scatter ? "x" : "y");
+        const linked = scatter ? state.epochRange : state.velocityRange;
+        const refit = plots[key].refit && (scatter ? data.channel === state.channel + 1 :
+            data.observation.id === state.id);
+        const visible = refit && linked && plotGeometry.visibleBins(
+            plots.dynamic.chart[scatter ? "xEdges" : "yEdges"], linked);
         chart.setData([{...trace, id: "preview", name: previewName(key, data)}],
-            {x: scatter ? canvasTimeAxis() : canvasVelocity, y: {title: amplitudeLabel(data)}}, true, selection);
-        if (!plots[key].ready) chart.frame.setRange({x: scatter ? state.epochRange : state.velocityRange});
+            {x: scatter ? canvasTimeAxis() : canvasVelocity, y: {title: amplitudeLabel(data)}}, true, selection, visible || null);
+        if (!plots[key].ready || refit) {
+            chart.frame.setRange({x: linked, y: null});
+            if (refit) plots[key].refit = false;
+        }
     }
 
     on(connectPreview, "change", () => {
@@ -534,14 +542,14 @@ async function startViewer(url) {
         menuSelection = null;
     }
 
-    function openMenu(event, cell) {
+    function openMenu(event) {
         const matrix = plots.dynamic.data;
         if (matrix?.polarization !== state.polarization) return;
         event.preventDefault();
         menuSelection = {
             datasetId: state.dataset.dataset_id, revision: state.dataset.revision,
-            id: matrix.observation_ids[cell.column], channel: cell.channel, polarization: state.polarization,
-            velocity: matrix.velocity[cell.channel],
+            id: state.id, channel: state.channel, polarization: state.polarization,
+            velocity: matrix.velocity[state.channel],
         };
         menu.hidden = false;
         menu.style.left = `${Math.max(4, Math.min(event.clientX, window.innerWidth - menu.offsetWidth - 4))}px`;
@@ -566,7 +574,7 @@ async function startViewer(url) {
                 : curveEndpoint(selected.velocity), isSpectrum ? selected.id : selected.velocity, request.signal);
             if (signal.aborted || request.signal.aborted || workspace.generation !== generation || data.dataset_id !== selected.datasetId ||
                 data.revision !== selected.revision) return;
-            const label = isSpectrum ? data.observation.filename : `Channel ${data.channel} · ${data.selected_velocity.toFixed(4)} km/s`;
+            const label = isSpectrum ? `[${state.observations.get(selected.id).ordinal - 1}] ${data.observation.utc}` : `Channel ${data.channel} · ${data.selected_velocity.toFixed(4)} km/s`;
             workspace.curves.push({data, polarization: selected.polarization,
                 name: `${label} · ${selected.polarization}`, uid: String(nextCurveId++)});
             workspace.dirty = true;
@@ -620,7 +628,18 @@ async function startViewer(url) {
             label.scope = "row";
             label.textContent = key;
             row.append(label);
-            row.insertCell().textContent = value;
+            const cell = row.insertCell();
+            cell.textContent = value;
+            cell.tabIndex = 0;
+            cell.addEventListener("click", () => {
+                table.querySelector("[aria-selected=true]")?.removeAttribute("aria-selected");
+                cell.setAttribute("aria-selected", "true");
+                cell.focus();
+            });
+            cell.addEventListener("focus", () => {
+                table.querySelector("[aria-selected=true]")?.removeAttribute("aria-selected");
+                cell.setAttribute("aria-selected", "true");
+            });
         }
         byId("header-table-container").replaceChildren(table);
         byId("active-filename-badge").textContent = data.observation.filename;
@@ -718,12 +737,26 @@ async function startViewer(url) {
                 click: ({column, channel}) => {
                     if (plot.data.polarization !== state.polarization) return;
                     plot.node.focus({preventScroll: true});
+                    for (const key of ["spectrum", "light"]) plots[key].refit = true;
                     selectObservation(plot.data.observation_ids[column]);
                     selectChannel(channel, plot.data.velocity);
+                    for (const key of ["spectrum", "light"]) {
+                        const plot = plots[key];
+                        const current = key === "spectrum" ? plot.data?.observation.id === state.id :
+                            plot.data?.channel === state.channel + 1;
+                        if (plot.ready && current) drawPreview(key);
+                    }
                 },
                 change: (frame, axes) => {
                     if (axes.includes("x")) linkRange(frame.manual.x ? frame.range.x : null, "epochRange", "light");
                     if (axes.includes("y")) linkRange(frame.manual.y ? frame.range.y : null, "velocityRange", "spectrum");
+                    // Reset Zoom (toolbar, global button, double-click or B)
+                    // restores both scientific intervals. Ordinary navigation does not.
+                    if (axes.includes("x") && axes.includes("y") && !frame.manual.x && !frame.manual.y) {
+                        state.selectionBounds = null;
+                        showScientificRange();
+                    }
+                    fitLinkedPreviews(axes.map(axis => axis === "x" ? "light" : "spectrum"));
                     scheduleColorUpdate();
                 },
                 error: error => failPlot("dynamic", error),
@@ -736,6 +769,7 @@ async function startViewer(url) {
                 plot.data = data;
                 chart.setData(data, state.separateEpochs ? state.ordinals : data.mjd, {x: canvasTimeAxis(), y: canvasVelocity});
                 setMapDefaults();
+                if (!old) fitLinkedPreviews();
             }
             chart.normalize(colorPalette.value, logColors.checked);
             plot.node.hidden = false;
@@ -796,30 +830,41 @@ async function startViewer(url) {
 
     function plotSelection(axis) {
         const {chart, data} = plots.dynamic;
-        const indices = state.selectionBounds?.[axis];
-        if (!indices || (indices[0] === 0 && indices[1] === fullSelectionBounds(data)[axis][1])) return null;
+        if (!chart || !data) return null;
+        const indices = fullSelectionBounds(data)[axis];
         const edges = chart[`${axis}Edges`];
         return {indices, range: [edges[indices[0]], edges[indices[1] + 1]]};
     }
 
     function setMapDefaults() {
-        const {frame, xEdges, yEdges} = plots.dynamic.chart;
-        const x = frame.limits.x = plotSelection("x")?.range;
-        const y = frame.limits.y = plotSelection("y")?.range;
-        frame.setDefaults({
-            x: x ?? [xEdges[0], xEdges.at(-1)],
-            y: y ?? [yEdges[0], yEdges.at(-1)],
-        }, frame.labels);
+        const {frame} = plots.dynamic.chart;
+        // Navigation limits and reset defaults always describe the full data.
+        // Explicit analysis indices never constrain either linked camera.
+        const ranges = {x: plotSelection("x").range, y: plotSelection("y").range};
+        frame.limits = ranges;
+        frame.setDefaults(ranges, frame.labels);
     }
 
-    function applySelectionBounds() {
-        setMapDefaults();
-        plots.dynamic.chart.frame.reset();
-        for (const key of ["spectrum", "light"]) {
-            if (!plots[key].ready) continue;
-            drawPreview(key);
-            plots[key].chart.frame.reset();
+    function fitLinkedPreviews(keys = ["spectrum", "light"]) {
+        for (const key of keys) {
+            const plot = plots[key];
+            plot.refit = true;
+            if (plot.ready) drawPreview(key);
         }
+    }
+
+    function applySelectionBounds(axis, side, index) {
+        const {chart} = plots.dynamic;
+        const edges = chart[`${axis}Edges`];
+        const range = [...chart.frame.range[axis]];
+        range[side] = edges[index + side];
+        // The camera may be disjoint from the analysis interval. If the new
+        // edge crosses its opposite edge, use the full extent on that side.
+        if (range[0] >= range[1]) range[1 - side] = chart.frame.defaults[axis][1 - side];
+        const unchanged = range.every((value, i) => value === chart.frame.range[axis][i]);
+        chart.frame.setRange({[axis]: range}, true);
+        // Even an unchanged camera boundary is an explicit fit action.
+        if (unchanged) fitLinkedPreviews([axis === "x" ? "light" : "spectrum"]);
         showScientificRange();
     }
 
@@ -846,20 +891,23 @@ async function startViewer(url) {
             "lower-velocity": ["y", 0], "upper-velocity": ["y", 1],
         }[button.dataset.bound];
         const index = axis === "x" ? matrix.observation_ids.indexOf(state.id) : state.channel;
-        if (!Number.isInteger(index) || index < 0 || (side === 0 && index > limits[axis][1]) ||
-            (side === 1 && index < limits[axis][0])) return;
-        limits[axis][side] = index;
-        state.selectionBounds = limits;
+        if (!Number.isInteger(index) || index < 0) return;
+        // Keep the previous valid scientific interval when an endpoint
+        // would invert it, but still honor the requested camera boundary.
+        if (side === 0 ? index <= limits[axis][1] : index >= limits[axis][0]) {
+            limits[axis][side] = index;
+            state.selectionBounds = limits;
+        }
         if (rangeMenu.open) rangeSummary.focus();
         rangeMenu.open = false;
-        applySelectionBounds();
+        applySelectionBounds(axis, side, index);
     }));
 
     on(byId("reset-range"), "click", () => {
         state.selectionBounds = null;
         if (rangeMenu.open) rangeSummary.focus();
         rangeMenu.open = false;
-        applySelectionBounds();
+        plots.dynamic.chart.frame.reset();
     });
 
     setPlotControls("dynamic", false);

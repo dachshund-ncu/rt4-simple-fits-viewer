@@ -1,5 +1,8 @@
 "use strict";
 
+const BOX_ZOOM_ACTIVATION = 8; // CSS pixels, independent of canvas backing resolution.
+const BOX_ZOOM_MIN_SIZE = 10;
+
 class PlotFrame {
     constructor(node, options) {
         this.node = node;
@@ -165,7 +168,7 @@ class PlotFrame {
         this.clip(ctx);
         this.options.overlay?.(this, ctx);
         const drag = this.drag;
-        if (drag?.moved && this.mode === "zoom") {
+        if (drag?.moved && drag.mode === "zoom") {
             const width = drag.point.x - drag.start.x;
             const height = drag.point.y - drag.start.y;
             ctx.fillStyle = "#738fbd33";
@@ -265,8 +268,8 @@ class PlotFrame {
             : plotGeometry.axis(this.range.y, bottom, top);
     }
 
-    zoom(factor, point = null) {
-        const ranges = Object.fromEntries(["x", "y"].map(key => {
+    zoom(factor, point = null, axes = ["x", "y"]) {
+        const ranges = Object.fromEntries(axes.map(key => {
             const [low, high] = this.range[key];
             const focus = point ? this.axis(key).fromPixel(point[key]) : (low / 2 + high / 2);
             return [key, [focus + (low - focus) * factor, focus + (high - focus) * factor]];
@@ -284,7 +287,7 @@ class PlotFrame {
     }
 
     cancelZoom() {
-        if (!this.drag || this.mode !== "zoom") return false;
+        if (!this.drag || this.drag.mode !== "zoom") return false;
         this.endDrag();
         this.schedule(false);
         return true;
@@ -293,31 +296,43 @@ class PlotFrame {
     endDrag() {
         const id = this.drag.id;
         this.drag = null;
+        this.node.style.cursor = "";
         if (this.node.hasPointerCapture(id)) this.node.releasePointerCapture(id);
     }
 
     bindPointer() {
         const node = this.node;
         const signal = this.abort.signal;
+        if (this.options.middlePan) {
+            for (const type of ["mousedown", "auxclick"]) node.addEventListener(type, event => {
+                if (event.button === 1 && this.inside(this.point(event))) event.preventDefault();
+            }, {signal});
+        }
         node.addEventListener("pointerdown", event => {
             const point = this.point(event);
-            if (this.drag || !this.inside(point) || event.button !== 0 || event.target.closest("button")) return;
+            if (this.drag || !this.inside(point) || (event.button !== 0 && !(event.button === 1 && this.options.middlePan)) || event.target.closest("button")) return;
             this.tooltip.hidden = true;
-            this.drag = {id: event.pointerId, start: point, point, axes: {x: this.axis("x"), y: this.axis("y")}, ranges: {...this.range}};
+            if (event.button === 1) {
+                event.preventDefault();
+                node.style.cursor = "grabbing";
+            }
+            this.drag = {mode: event.button === 1 ? "pan" : this.mode, middle: event.button === 1, id: event.pointerId, start: point, point, axes: {x: this.axis("x"), y: this.axis("y")}, ranges: {...this.range}};
             node.setPointerCapture(event.pointerId);
         }, {signal});
         node.addEventListener("pointermove", event => {
             const point = this.point(event);
             if (!this.drag) {
+                if (this.options.middlePan) node.style.cursor = this.inside(point) ? "crosshair" : "";
                 this.showHover(point);
                 return;
             }
             const drag = this.drag;
             if (event.pointerId !== drag.id) return;
             drag.point = point;
-            drag.moved ||= Math.hypot(point.x - drag.start.x, point.y - drag.start.y) >= 4;
+            const distance = Math.hypot(point.x - drag.start.x, point.y - drag.start.y);
+            drag.moved ||= drag.mode === "zoom" ? distance > BOX_ZOOM_ACTIVATION : distance >= (drag.middle ? 1 : 4);
             if (!drag.moved) return;
-            if (this.mode === "pan") {
+            if (drag.mode === "pan") {
                 const ranges = Object.fromEntries(["x", "y"].map(key => {
                     const axis = drag.axes[key];
                     const shift = axis.fromPixel(drag.start[key]) - axis.fromPixel(point[key]);
@@ -329,28 +344,38 @@ class PlotFrame {
         node.addEventListener("pointerup", event => {
             const drag = this.drag;
             if (!drag || drag.id !== event.pointerId) return;
+            const point = this.point(event);
+            // Use the actual release position, even when no final move event arrived.
+            if (drag.mode === "zoom") {
+                drag.point = point;
+                drag.moved ||= Math.hypot(point.x - drag.start.x, point.y - drag.start.y) > BOX_ZOOM_ACTIVATION;
+            }
             this.endDrag();
+            if (this.options.middlePan && this.inside(point)) node.style.cursor = "crosshair";
             if (!drag.moved) {
-                this.options.click?.(this.point(event));
-            } else if (this.mode === "zoom") {
+                if (!drag.middle) this.options.click?.(point);
+            } else if (drag.mode === "zoom") {
                 const {left, right, top, bottom} = this.rect;
                 const ranges = {};
                 for (const [key, low, high] of [["x", left, right], ["y", top, bottom]]) {
                     const bound = value => Math.max(low, Math.min(high, value));
                     const start = bound(drag.start[key]);
                     const finish = bound(drag.point[key]);
-                    if (Math.abs(finish - start) >= 4) {
+                    if (Math.abs(finish - start) >= BOX_ZOOM_MIN_SIZE) {
                         ranges[key] = [drag.axes[key].fromPixel(start), drag.axes[key].fromPixel(finish)].sort((a, b) => a - b);
                     }
                 }
-                this.setRange(ranges, true);
+                // Both dimensions must qualify. A thin or clipped rectangle
+                // is neither an axis zoom nor a sample-selection click.
+                if (ranges.x && ranges.y) this.setRange(ranges, true);
             } else this.options.change?.(this, []);
             this.schedule(false);
         }, {signal});
         for (const name of ["pointercancel", "lostpointercapture"]) node.addEventListener(name, event => {
             if (this.drag?.id !== event.pointerId) return;
+            const mode = this.drag.mode;
             this.endDrag();
-            if (this.mode === "pan") this.options.change?.(this, []);
+            if (mode === "pan") this.options.change?.(this, []);
             this.schedule(false);
         }, {signal});
         node.addEventListener("pointerleave", () => { this.tooltip.hidden = true; }, {signal});
@@ -363,12 +388,17 @@ class PlotFrame {
         }, {signal});
         node.addEventListener("wheel", event => {
             const point = this.point(event);
-            if (!this.inside(point) || event.ctrlKey || event.metaKey || !event.deltaY) return;
+            if (!this.rect || event.ctrlKey || event.metaKey || !event.deltaY || event.target.closest("button")) return;
+            const {left, right, top, bottom} = this.rect;
+            const axes = this.inside(point) ? ["x", "y"] :
+                point.x >= left && point.x <= right && point.y > bottom ? ["x"] :
+                point.y >= top && point.y <= bottom && point.x < left ? ["y"] : [];
+            if (!axes.length) return;
             event.preventDefault();
             this.tooltip.hidden = true;
             const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? this.height : 1;
             const factor = Math.exp(Math.max(-0.4, Math.min(0.4, event.deltaY * unit * 0.0025)));
-            this.zoom(factor, point);
+            this.zoom(factor, point, axes);
         }, {signal, passive: false});
     }
 

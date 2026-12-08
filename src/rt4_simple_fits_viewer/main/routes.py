@@ -6,6 +6,7 @@ from flask import Blueprint, current_app, jsonify, redirect, render_template, re
 from werkzeug.exceptions import RequestEntityTooLarge
 
 from ..datasets import STORAGE_FULL, ViewerError, load_dataset
+from ..flags import filter_uploads, FITS_NAME, MAX_FLAG_BYTES
 from ..uploads import READ_BLOCK, UploadSpool
 
 bp = Blueprint("main", __name__)
@@ -126,6 +127,19 @@ def load_fits_file():
                 if spool is not None:
                     spool.file.flush()
                 reservation.materialized()
+                flags = request.files.getlist("flag_file")
+                if len(flags) > 1 or (flags and FITS_NAME.search(flags[0].filename)):
+                    raise ViewerError("invalid_flags", "Choose one auxiliary flag file.")
+                if flags:
+                    stream = flags[0].stream
+                    size = stream.seek(0, 2)
+                    stream.seek(0)
+                    if size > MAX_FLAG_BYTES:
+                        raise ViewerError("flag_too_large", "Flag lists must be at most 1 MiB.", 413)
+                    # Bound temporary text, split lines, and basename set allocations.
+                    reservation.resize(memory=40 * size + 64 * 1024)
+                uploads, excluded = filter_uploads(uploads, flags[0] if flags else None)
+                reservation.materialized()
                 admit(expected, uploads)
             finally:
                 spool = request.environ.pop("rt4.upload_spool", None)
@@ -140,7 +154,7 @@ def load_fits_file():
     except MemoryError:
         return upload_error("The server ran out of memory while loading the dataset. Close a dataset or choose a smaller series.", 503)
     if request.accept_mimetypes.best_match(["text/html", "application/json"]) == "application/json":
-        return jsonify(location=url_for("main.index"))
+        return jsonify(location=url_for("main.index"), **({"excluded": excluded, "remaining": len(uploads)} if flags else {}))
     return redirect(url_for("main.index"), code=303)
 
 

@@ -8,6 +8,8 @@
     --canvas: #121212;
     --surface: #1c1c1c;
     --panel: #252525;
+    --dialog: #252525;
+    --pressed: #393939;
     --raised: #303030;
     --outline: #484848;
     --foreground: #fff;
@@ -28,7 +30,9 @@
     color-scheme: light;
     --canvas: #fff8fa;
     --surface: #fff;
-    --panel: #f5e9ee;
+    --panel: #fbf0f3;
+    --dialog: #f5e9ee;
+    --pressed: #e1d2da;
     --raised: #efe3e8;
     --outline: #d6c4cc;
     --foreground: #21191d;
@@ -59,8 +63,8 @@
   span.icon {
     display: inline-block;
     flex: none;
-    width: 15px;
-    height: 15px;
+    width: 16px;
+    height: 16px;
     background: currentColor;
     mask: var(--icon) center / contain no-repeat;
   }
@@ -71,13 +75,15 @@
     gap: 6px;
     min-height: 29px;
     border: 1px solid var(--outline);
-    border-radius: 4px;
-    padding: 3px 9px;
+    border-radius: 18px;
+    padding: 3px 12px;
     background: var(--panel);
     color: var(--foreground);
     font-size: 13px;
   }
-  select.control { display: inline-block; padding-right: 4px; }
+  select.control { display: inline-block; padding-right: 4px; border-radius: 8px; }
+  .control:active:not(:disabled) { background: var(--pressed); }
+  .control { font-weight: 500; }
   .control:hover:not(:disabled) { background: var(--raised); border-color: var(--focus); }
   .primary, .primary:hover:not(:disabled) { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
   .primary:hover:not(:disabled) { filter: brightness(1.13); }
@@ -89,11 +95,11 @@
   .welcome-panel, dialog {
     background: var(--panel);
     border: 1px solid var(--outline);
-    border-radius: 5px;
+    border-radius: 12px;
     padding: 15px 18px 17px;
   }
   .welcome-panel h2, dialog h2 { font-size: 16px; font-weight: 650; margin-bottom: 10px; }
-  dialog { color: var(--foreground); margin: auto; width: min(620px, calc(100vw - 24px)); }
+  dialog { background: var(--dialog); color: var(--foreground); margin: auto; width: min(620px, calc(100vw - 24px)); }
   dialog::backdrop { background: #0008; }
   #upload-form { display: grid; gap: 10px; }
   .drop-zone {
@@ -165,12 +171,12 @@
     min-height: 33px;
     padding: 4px 9px;
     border: 1px solid var(--outline);
-    border-radius: 4px 4px 0 0;
+    border-radius: 12px 12px 0 0;
     background: var(--panel);
     font-size: 13px;
   }
   .tabs button:hover { background: var(--raised); }
-  .tabs button[aria-selected="true"] { background: var(--selected); box-shadow: inset 0 2px var(--accent); }
+  .tabs button[aria-selected="true"] { background: var(--selected); box-shadow: inset 0 -2px var(--accent); }
   .toolbar { padding: 4px 7px; background: var(--panel); border-bottom: 1px solid var(--outline); font-size: 13px; }
   .toolbar #active-filename-badge { min-width: 0; max-width: 330px; }
   .scientific-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 8px; }
@@ -191,9 +197,9 @@
     background: var(--panel);
     border: 1px solid var(--outline);
     box-shadow: 0 3px 12px #0005;
-    border-radius: 4px;
+    border-radius: 10px;
   }
-  #range-menu button { display: block; width: 100%; padding: 5px 9px; text-align: left; }
+  #range-menu button { display: block; width: 100%; padding: 5px 12px; text-align: left; border-radius: 6px; }
   #range-menu button:is(:hover, :focus-visible) { background: var(--selected); }
   #shortcut-reference { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px 18px; }
   #shortcut-reference dt { font-weight: 600; margin-bottom: 4px; }
@@ -219,7 +225,7 @@
   .scientific-plot:has(.plot-axes) { position: relative; overflow: hidden; touch-action: none; }
   .scientific-plot canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
   .plot-overlay { z-index: 1; }
-  .plot-tools { position: absolute; z-index: 2; top: 2px; right: 4px; display: flex; gap: 2px; }
+  .plot-tools { position: absolute; z-index: 2; top: 2px; right: 4px; display: flex; gap: 3px; }
   .plot-tools button {
     display: grid;
     place-items: center;
@@ -228,7 +234,7 @@
     padding: 1px 6px;
     font-size: 12px;
     color: var(--muted);
-    border-radius: 3px;
+    border-radius: 10px;
   }
   .plot-tools button[data-plot-action="in"] { margin-left: 4px; }
   .plot-tools button[data-plot-action="reset"] { --icon: url("../icons/maximize.svg"); }
@@ -258,14 +264,17 @@
     background: var(--panel);
     border: 1px solid var(--outline);
     box-shadow: 0 3px 12px #0005;
-    border-radius: 4px;
+    border-radius: 10px;
   }
-  #dynamic-menu button { display: block; width: 100%; padding: 5px 9px; text-align: left; }
+  #dynamic-menu button { display: block; width: 100%; padding: 5px 12px; text-align: left; border-radius: 6px; }
   #dynamic-menu button:is(:hover, :focus-visible) { background: var(--selected); }
   #header-table-container { overflow-y: auto; }
   #header-table-container table { width: 100%; text-align: left; }
   #header-table-container :is(th, td) { width: 50%; padding: 5px 11px; vertical-align: top; overflow-wrap: anywhere; }
   #header-table-container tr:nth-child(even) { background: var(--panel); }
+  #header-table-container td[aria-selected="true"] { background: var(--accent); color: var(--on-accent); }
+  #flag-dialog { width: min(460px, calc(100vw - 24px)); }
+  #flag-dialog select { width: 100%; margin: 10px 0; }
   .status-bar { min-height: 31px; border-top: 1px solid var(--outline); background: var(--panel); padding: 5px 10px; font-size: 12px; }
   @media (max-width: 850px) {
     .workspace { height: auto; grid-template-columns: minmax(0, 1fr); min-height: 0; }

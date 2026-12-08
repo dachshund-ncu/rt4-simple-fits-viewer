@@ -126,6 +126,12 @@ function registerViewerShortcuts({move, dynamicActive, blocked, cancelZoom}, sig
 
     const metadata = shortcutControls.get("copy");
     document.addEventListener("copy", event => {
+        const cell = metadata.querySelector("td[aria-selected=true]");
+        if (cell && document.activeElement === cell && document.getSelection().isCollapsed) {
+            event.clipboardData.setData("text/plain", cell.textContent);
+            event.preventDefault();
+            return;
+        }
         const selection = document.getSelection();
         if (!metadata.getClientRects().length || !selection?.rangeCount || selection.isCollapsed ||
             !metadata.contains(selection.anchorNode) || !metadata.contains(selection.focusNode)) return;

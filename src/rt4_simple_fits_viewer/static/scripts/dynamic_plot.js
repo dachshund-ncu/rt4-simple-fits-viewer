@@ -4,14 +4,14 @@ class DynamicSpectrum {
     constructor(node, options) {
         this.options = options;
         this.frame = new PlotFrame(node, {
-            right: 83, grid: false,
+            right: 83, grid: false, middlePan: true,
             paint: frame => this.paint(frame),
             overlay: (frame, ink) => this.drawSelection(frame, ink),
             hover: point => this.hover(point),
             click: point => this.select(point),
             context: (point, event) => {
                 const cell = this.hit(point);
-                if (cell && Number.isFinite(this.sample(cell))) options.context?.(event, cell);
+                if (cell) options.context?.(event);
             },
             change: options.change,
             error: options.error,
@@ -124,7 +124,7 @@ class DynamicSpectrum {
 
     select(point) {
         const cell = this.hit(point);
-        if (cell && Number.isFinite(this.sample(cell))) this.options.click?.(cell);
+        if (cell) this.options.click?.(cell);
     }
 
     hover(point) {

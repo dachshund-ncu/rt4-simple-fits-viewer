@@ -206,6 +206,12 @@ class Browser:
             const bounds = [y[channel] - delta, y[channel] + delta];
             p.frame.setRange({y: bounds}, true);
             p.frame.draw();
+            const limits = p.frame.limits.y;
+            const span = bounds[1] - bounds[0];
+            if (!limits) return bounds;
+            if (span >= limits[1] - limits[0]) return limits;
+            if (bounds[0] < limits[0]) return [limits[0], limits[0] + span];
+            if (bounds[1] > limits[1]) return [limits[1] - span, limits[1]];
             return bounds;
         """, channel, half_width)
         self.until(f"""
@@ -296,8 +302,8 @@ def smoke(browser, url, screenshots, bad_file):
     """, "Zoomed selection outline was not visibly aligned with its bin")
     screenshot("parity-selected-sample")
 
-    # Right-click a different column. The menu targets that cell without moving persistent selection.
-    browser.heatmap_click(column=2, button=2)
+    # Right-click a different column. The menu uses persistent selection, not the clicked cell.
+    browser.heatmap_click(column=2, channel=1246, button=2)
     browser.until("return !document.querySelector('#dynamic-menu').hidden", "Right-click did not open the custom menu")
     assert browser.js("""
         const r = document.querySelector('#dynamic-menu').getBoundingClientRect();
@@ -306,27 +312,27 @@ def smoke(browser, url, screenshots, bad_file):
     screenshot("parity-context-menu")
     browser.js("document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape'}))")
     assert browser.js("return document.querySelector('#dynamic-menu').hidden")
-    browser.heatmap_click(column=2, button=2)
+    browser.heatmap_click(column=2, channel=1246, button=2)
     browser.click("#tab-dynamic")
     assert browser.js("return document.querySelector('#dynamic-menu').hidden")
-    browser.heatmap_click(column=2, button=2)
+    browser.heatmap_click(column=2, channel=1246, button=2)
     browser.click('#dynamic-menu [data-add="spectrum"]')
     browser.until("return document.querySelector('#workspace-action').textContent.includes('Curve added')", "Spectrum add did not finish")
-    browser.heatmap_click(column=2, button=2)
+    browser.heatmap_click(column=2, channel=1246, button=2)
     browser.click('#dynamic-menu [data-add="light"]')
     browser.until("return document.querySelector('#workspace-action').textContent.includes('Light Curve View.')", "Light curve add did not finish")
     assert_selected_sample(browser, "I", 1)
     browser.click("#tab-spectrum")
     browser.until(f"""
         const p = document.querySelector('#spectrum-workspace-chart').scientificPlot;
-        return p.traces.length === 1 && p.traces[0].name.includes({json.dumps(SAMPLES[2].name)}) &&
+        return p.traces.length === 1 && p.traces[0].name.startsWith("[1] ") &&
                p.traces[0].connected && p.frame.canvas.width > 1;
     """, "Added observation did not render independently")
     screenshot("parity-single-spectrum")
     browser.click("#tab-light")
     browser.until("""
         const p = document.querySelector('#light-workspace-chart').scientificPlot;
-        return p.traces.length === 1 && p.traces[0].points && p.frame.canvas.width > 1;
+        return p.traces.length === 1 && p.traces[0].name.startsWith("Channel 1246 ·") && p.traces[0].points && p.frame.canvas.width > 1;
     """, "Added channel did not render independently")
     screenshot("parity-light-curve")
     browser.click("#tab-dynamic")
@@ -389,6 +395,7 @@ def smoke(browser, url, screenshots, bad_file):
 
     before = browser.js("""
         const plot = document.querySelector('#dynamic-spectrum-chart').scientificPlot;
+        plot.frame.zoom(.75, null, ['x']);
         plot.frame.setMode('pan');
         return plot.frame.range.x[0];
     """)
@@ -741,6 +748,10 @@ def smoke_phase_1d(browser, downloads, screenshots):
         const x = p.x.at(-1);
         p.frame.setRange({x:[x+100, x+120]}, true);
     """)
+    assert browser.js("""
+        const {frame} = document.querySelector('#dynamic-spectrum-chart').scientificPlot;
+        return frame.range.x[1] === frame.defaults.x[1] && frame.range.x[0] >= frame.defaults.x[0];
+    """)
     assert_color_range(browser)
     browser.click("#log-colors")
     assert_color_range(browser, True)
@@ -812,6 +823,7 @@ def smoke_phase_1d(browser, downloads, screenshots):
     assert_color_range(browser)
     channel_zoom = browser.js("return document.querySelector('#dynamic-spectrum-chart').scientificPlot.frame.range.y")
     for column, channel in [(1, 1245), (2, 1246)]:
+        browser.heatmap_click(column, channel)
         for kind in ("spectrum", "light"):
             browser.heatmap_click(column, channel, button=2)
             browser.click(f'#dynamic-menu [data-add="{kind}"]')
@@ -821,7 +833,7 @@ def smoke_phase_1d(browser, downloads, screenshots):
     assert browser.js("return document.querySelector('#dynamic-spectrum-chart').scientificPlot.frame.range.y") == channel_zoom
     browser.click("#tab-spectrum")
     spectra = browser.js("return document.querySelector('#spectrum-workspace-chart').scientificPlot.traces.map(trace => trace.name)")
-    assert [name.split(" · ")[0] for name in spectra] == [path.name for path in SAMPLES[1:3]], spectra
+    assert [name.split(" ")[0] for name in spectra] == ["[1]", "[2]"], spectra
     files = download(browser, downloads, "spectrum", "csv")
     assert files.name == "spectra.zip", files.name
     with ZipFile(files) as bundle:
@@ -856,7 +868,7 @@ def smoke_phase_1d(browser, downloads, screenshots):
         assert bundle.namelist() == ["cepa_lc_over_channel_1246.txt", "cepa_lc_over_channel_1247.txt"]
         assert len(bundle.read(bundle.namelist()[0]).splitlines()) == 12
     browser.click("#tab-dynamic")
-    assert_selected_sample(browser, "V", 0)
+    assert_selected_sample(browser, "V", 2)
     assert not browser.js("return document.querySelector('#connect-preview').checked")
     browser.click("#tab-properties")
     browser.js("""
@@ -878,7 +890,7 @@ def smoke_phase_1d(browser, downloads, screenshots):
     assert "\t" in browser.js("return document.querySelector('#paste-test').value")
     browser.js("document.querySelector('#paste-test').remove()")
     browser.key("Right")
-    assert browser.js("return document.querySelector('#active-filename-badge').textContent") == SAMPLES[0].name
+    assert browser.js("return document.querySelector('#active-filename-badge').textContent") == SAMPLES[2].name
     browser.click("form[action$='/close_dataset'] button")
     print("Firefox passed Phase 1D legends, viewport colors, connected curves, shortcuts and native file downloads")
 
@@ -914,7 +926,7 @@ def assert_scientific_bounds(browser):
         const scope = light.selection.indices;
         return light.frame.range.x.join() === map.range.x.join() &&
             chart('spectrum-chart').frame.range.x.join() === map.range.y.join() &&
-            scope.join() === '0,0' && light.traces[0].x.length === 5 &&
+            scope.join() === '0,4' && light.traces[0].x.length === 5 &&
             document.getElementById('average-channels').disabled;
     """)
     browser.js("""
@@ -944,7 +956,7 @@ def assert_scientific_bounds(browser):
             chart('light-curve-chart').range.x.join() === map.range.x.join() &&
             chart('spectrum-chart').range.x.join() === map.range.y.join();
     """)
-    assert browser.js(bounds) == selected
+    assert browser.js(bounds) == "Epochs 1–5 · Channels 1–2048"
     browser.click('#dynamic-spectrum-chart [data-plot-action="zoom"]')
     start, finish = browser.js("""
         const node = document.getElementById('dynamic-spectrum-chart');
@@ -968,6 +980,11 @@ def assert_scientific_bounds(browser):
             chart('spectrum-chart').range.x.join() === map.range.y.join();
     """)
     browser.click("#reset-zoom")
+    assert browser.js(bounds) == "Epochs 1–5 · Channels 1–2048"
+    # Reapply the selected cell bounds for the following keyboard wrap check.
+    browser.js("document.getElementById('dynamic-spectrum-chart').focus()")
+    for key in ("d", "g", "l", "p"):
+        browser.key(key)
     assert browser.js(bounds) == selected
 
 
@@ -1026,11 +1043,132 @@ def smoke_resource_errors(browser, url, oversized):
     print("Firefox passed resource error feedback and preserved the rendered revision after a rejected replacement")
 
 
+def smoke_polish(browser, url, root, screenshots):
+    browser.command("WebDriver:SetWindowRect", width=1440, height=920)
+    browser.command("WebDriver:Navigate", url=url)
+    browser.theme("light")
+    flag = root / "flagged_obs.dat"
+    flag.write_text(SAMPLES[0].name + "\n")
+    other = root / "manual.list"
+    other.write_text(SAMPLES[1].name + "\n")
+    browser.files(*SAMPLES, flag, other)
+    assert browser.js("return document.querySelector('#flag-choice').selectedOptions[0].textContent").startswith(flag.name)
+    if screenshots:
+        browser.screenshot(screenshots / "flag-dialog-light.png")
+    browser.click("#flag-cancel")
+    assert browser.js("return document.querySelector('#selected-files').children.length") == 0
+    browser.files(*SAMPLES, flag, other)
+    browser.click("#flag-confirm")
+    browser.until("return document.querySelector('#flag-summary').textContent.includes('1 matched/excluded · 4 remaining')",
+                  "Flag count did not settle")
+    if screenshots:
+        browser.screenshot(screenshots / "flags-light.png")
+    browser.click("#submit-files")
+    browser.until(PLOTS_READY, "Flagged dataset did not open")
+    assert browser.js("return document.querySelectorAll('#file-selector-list button').length") == 4
+    revision = browser.js("return document.getElementById('viewer').dataset.datasetUrl")
+    browser.click("#open-loader")
+    browser.files(*SAMPLES, other)
+    browser.js("document.querySelector('#flag-choice').value = '0'")
+    browser.click("#flag-confirm")
+    browser.until("return !document.querySelector('#submit-files').disabled", "Manual flag not ready")
+    browser.click("#submit-files")
+    browser.until(f"return document.getElementById('viewer').dataset.datasetUrl !== {json.dumps(revision)}", "Replacement did not navigate")
+    browser.until(PLOTS_READY, "Manual exclusion did not open")
+    assert browser.js("return document.querySelectorAll('#file-selector-list button').length") == 4
+
+    # Real pointer wheel and middle-button drag, starting with Box Zoom.
+    map_frame = "document.querySelector('#dynamic-spectrum-chart').scientificPlot.frame"
+    for axis in ("x", "y", "both"):
+        before = browser.js(f"return {map_frame}.range")
+        x, y = browser.js(f"""
+            const f = {map_frame}, r = f.node.getBoundingClientRect(), a = f.rect;
+            return [Math.round(r.left + ({'"y"' if axis == "y" else '"x"'} === 'y' ? a.left - 10 : (a.left+a.right)/2)),
+                    Math.round(r.top + ({'"x"' if axis == "x" else '"y"'} === 'x' ? a.bottom + 10 : (a.top+a.bottom)/2))];
+        """)
+        browser.command("WebDriver:PerformActions", actions=[{"type": "wheel", "id": "wheel",
+            "actions": [{"type": "scroll", "x": x, "y": y, "deltaX": 0, "deltaY": -100, "duration": 100, "origin": "viewport"}]}])
+        browser.until(f"return JSON.stringify({map_frame}.range) !== JSON.stringify(arguments[0])".replace("arguments[0]", json.dumps(before)),
+                      "Wheel did not zoom")
+        after = browser.js(f"return {map_frame}.range")
+        for key in ("x", "y"):
+            assert (after[key] != before[key]) == (axis in (key, "both")), (axis, before, after)
+    browser.click("#reset-zoom")
+    browser.zoom_channel()
+    point = browser.heatmap_click(1)
+    browser.until("return document.querySelector('#active-filename-badge').textContent.length > 0", "Selection missing")
+    before = browser.js(f"return {map_frame}.range")
+    selection = browser.js("return document.querySelector('#dynamic-spectrum-chart').scientificPlot.selection")
+    browser.pointer([{"type": "pointerDown", "button": 1}])
+    assert browser.js(f"return {map_frame}.node.style.cursor") == "grabbing"
+    browser.pointer([{"type": "pointerMove", "x": point[0]+20, "y": point[1]+20, "duration": 100},
+                     {"type": "pointerUp", "button": 1}])
+    assert browser.js(f"return {map_frame}.range") != before
+    assert browser.js("return document.querySelector('#dynamic-spectrum-chart').scientificPlot.selection") == selection
+    assert browser.js(f"return {map_frame}.node.style.cursor") == "crosshair"
+    browser.click("#reset-zoom")
+    browser.zoom_channel()
+    browser.heatmap_click(1)
+    browser.until("return document.querySelector('#spectrum-chart').scientificPlot.marker && document.querySelector('#light-curve-chart').scientificPlot.marker", "Previews missing")
+    browser.js("""
+        for (const id of ['spectrum-chart','light-curve-chart']) {
+            const {frame} = document.getElementById(id).scientificPlot;
+            frame.setRange({y: [0, 1]});
+        }
+    """)
+    before = browser.js(f"return {map_frame}.range")
+    browser.pointer([{"type": "pointerMove", "x": 10, "y": 10}])
+    browser.heatmap_click(1)
+    assert browser.js("""
+        return ['spectrum-chart','light-curve-chart'].every(id => !document.getElementById(id).scientificPlot.frame.manual.y)
+    """)
+    assert browser.js(f"return {map_frame}.range") == before
+    browser.click("#tab-properties")
+    browser.click("#header-table-container td")
+    value = browser.js("return document.activeElement.textContent")
+    assert browser.js("return document.activeElement.getAttribute('aria-selected')") == "true"
+    browser.key("c", modifiers=["Control"])
+    browser.js("""
+        const field = document.createElement('textarea');
+        field.id = 'paste-test'; document.querySelector('#header-table-container').prepend(field); field.focus();
+    """)
+    browser.key("v", modifiers=["Control"])
+    assert browser.js("return document.querySelector('#paste-test').value") == value
+    browser.js("document.querySelector('#paste-test').remove()")
+    browser.theme("dark")
+    if screenshots:
+        browser.screenshot(screenshots / "properties-dark.png")
+    browser.click("#open-loader")
+    browser.files(*SAMPLES)
+    browser.drop(flag)
+    assert browser.js("return document.querySelector('#flag-choice').value") == "0"
+    if screenshots:
+        browser.screenshot(screenshots / "flag-dialog-dark.png")
+    browser.click("#flag-cancel")
+    assert browser.js("return document.querySelector('#selected-files').children.length") == 5
+    duplicate = root / "duplicate"
+    duplicate.mkdir()
+    second = duplicate / flag.name
+    second.write_text(SAMPLES[-1].name)
+    browser.files(flag, second)
+    assert browser.js("return document.querySelector('#flag-choice').value") == ""
+    assert "Multiple" in browser.js("return document.querySelector('#flag-note').textContent")
+    browser.click("#flag-confirm")
+    assert "no exclusions" in browser.js("return document.querySelector('#flag-summary').textContent")
+    revision = browser.js("return document.getElementById('viewer').dataset.datasetUrl")
+    browser.click("#submit-files")
+    browser.until(f"return document.getElementById('viewer').dataset.datasetUrl !== {json.dumps(revision)}", "No-flags replacement did not navigate")
+    browser.until(PLOTS_READY, "No-flags replacement did not open")
+    assert browser.js("return document.querySelectorAll('#file-selector-list button').length") == 5
+    print("Firefox passed flag picker, exclusion counts, replacement, axis wheel, middle pan, repeated-click refit and cell clipboard.")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--python", default=sys.executable, help="Python with the viewer installed")
     parser.add_argument("--firefox", default="firefox")
     parser.add_argument("--screenshots", type=Path)
+    parser.add_argument("--polish-only", action="store_true")
     args = parser.parse_args()
     screenshots = args.screenshots.resolve() if args.screenshots else None
     if screenshots:
@@ -1081,6 +1219,10 @@ with fits.open(argv[1]) as hdus:
                 with wait_for(connect, "Firefox or the viewer failed to start") as channel:
                     channel.settimeout(45)
                     browser = Browser(channel)
+                    if args.polish_only:
+                        smoke_polish(browser, url, root, screenshots)
+                        browser.command("WebDriver:DeleteSession")
+                        return
                     smoke(browser, url, screenshots, bad)
                     smoke_object_labels(browser, alias)
                     smoke_phase_1d(browser, downloads, screenshots)

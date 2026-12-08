@@ -36,7 +36,8 @@ def spectrum_data(dataset, observation_id):
     spectrum = dataset.spectrum(observation_id)
     return {
         "observation": observation(dataset, observation_id),
-        "metadata": spectrum.get_header_data(),
+        "metadata": {"FILE NAME": spectrum.fits_original_fname, **spectrum.get_header_data(),
+                     **getattr(spectrum, "viewer_properties", {})},
         "velocity": spectrum.velocity_table,
         "amplitude": {pol: getattr(spectrum, SAMPLE_ARRAYS[pol]) for pol in POLARIZATIONS},
         "amplitude_unit": unit_contract(spectrum),

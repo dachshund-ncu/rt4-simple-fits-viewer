@@ -1,6 +1,7 @@
 """Verify scientific canvas pixels and WebGL lifecycle in offline Firefox."""
 
 import argparse
+import json
 from pathlib import Path
 import socket
 import sys
@@ -8,7 +9,8 @@ from tempfile import TemporaryDirectory
 
 from ncu_salsa_rt4 import FitsSpectrum
 
-from browser_smoke import Browser, SAMPLES, SERVER, free_port, process, wait_for
+from browser_smoke import (Browser, SAMPLES, SERVER, PLOTS_READY, assert_color_range,
+                           assert_selected_sample, free_port, process, wait_for)
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -192,8 +194,8 @@ def verify(browser, url, screenshots, expected_ratio=None, require_webgl=True):
         """, f"{kind}-workspace-chart")
         assert details["count"] == 1 and details["legend"] and details["first"] < details["last"], details
         assert details["error"] == (kind == "light"), details
-        expected = (f"{SAMPLES[2].name} · I" if kind == "spectrum" else
-                    f"Channel 1246 · {FitsSpectrum(str(SAMPLES[0])).velocity_table[1245]:.4f} km/s · I")
+        expected = (f"[{selected['column']}] {FitsSpectrum(str(SAMPLES[selected['column']])).isotime} · I" if kind == "spectrum" else
+                    f"Channel {selected['channel'] + 1} · {FitsSpectrum(str(SAMPLES[0])).velocity_table[selected['channel']]:.4f} km/s · I")
         assert details["name"] == expected, details
         browser.click(f"#{kind}-workspace-tools [data-legend]")
         assert not browser.js("return document.getElementById(arguments[0]).scientificPlot.showLegend",
@@ -322,6 +324,359 @@ def verify_lifecycle(browser):
     print("Cold and warm polarization, stale delivery, context restoration and allocation fallback passed.")
 
 
+def verify_ranges(browser, url, duplicate=False):
+    """Check the real shortcut/menu path and instrumentation on the admitted full matrix."""
+    browser.command("WebDriver:SetWindowRect", width=1440, height=920)
+    browser.command("WebDriver:Navigate", url=url)
+    browser.until(PLOTS_READY, "Range fixture did not render")
+    browser.zoom_channel(1245)
+    browser.heatmap_click(2, 1245, exact=True)
+    assert_selected_sample(browser, "I", 2)
+    count = len(SAMPLES) + int(duplicate)
+    assert browser.js("""
+        const p = document.getElementById('dynamic-spectrum-chart').scientificPlot;
+        return (new Set(p.data.mjd).size < p.data.mjd.length) === arguments[0] &&
+            (arguments[0] ? p.x.every((v,i) => v === i+1) : p.x === p.data.mjd);
+    """, duplicate)
+    selected = browser.js("return document.getElementById('dynamic-spectrum-chart').scientificPlot.selection")
+    channel = selected["channel"]
+    browser.js("""
+        const p = document.getElementById('dynamic-spectrum-chart').scientificPlot;
+        const original = window.rangeOriginal = {
+            packet:p.data, samples:p.data.amplitude, bytes:p.data.amplitude.slice(),
+            ids:p.data.observation_ids.slice(), x:p.x, y:p.y, xEdges:p.xEdges, yEdges:p.yEdges,
+            coordinates:[p.x.slice(),p.y.slice(),p.xEdges.slice(),p.yEdges.slice(),p.data.mjd.slice()],
+            resourceCount:performance.getEntriesByType('resource').filter(e => e.name.includes('/dynamic-spectrum')).length,
+            gpu:p.gpu, tiles:p.gpu.tiles.map(t => t.texture), uploads:0, requests:0
+        };
+        const texture = p.gpu.texture.bind(p.gpu);
+        p.gpu.texture = (unit,...args) => {
+            if (unit === 0) original.uploads++;
+            return texture(unit,...args);
+        };
+        const fetchOriginal = window.fetch;
+        window.fetch = (...args) => {
+            if (String(args[0]).includes('/dynamic-spectrum')) original.requests++;
+            return fetchOriginal(...args);
+        };
+    """)
+
+    def check(x, y, analysis=None, camera=None):
+        if analysis is None:
+            analysis = (x, y)
+        browser.until(f"""
+            const p = document.getElementById('dynamic-spectrum-chart').scientificPlot;
+            return p.statistics?.key === '{x[0]},{x[1]}:{y[0]},{y[1]}';
+        """, "Visible normalization did not follow configured bounds")
+        assert browser.js("""
+            const p = document.getElementById('dynamic-spectrum-chart').scientificPlot;
+            const o = window.rangeOriginal, [x, y, selected, camera] = arguments;
+            const same = (a,b) => a.length === b.length && a.every((v,i) => Object.is(v,b[i]));
+            const range = (edges, indices) => [edges[indices[0]], edges[indices[1]+1]];
+            const expectedX = camera?.x ?? range(p.xEdges,x), expectedY = camera?.y ?? range(p.yEdges,y);
+            const fullX = [p.xEdges[0],p.xEdges.at(-1)], fullY = [p.yEdges[0],p.yEdges.at(-1)];
+            const frame = p.frame;
+            const checks = {
+                matrix: p.data === o.packet && p.data.amplitude === o.samples &&
+                    same(p.data.amplitude,o.bytes) && same(p.data.observation_ids,o.ids),
+                axes: p.x === o.x && p.y === o.y && p.xEdges === o.xEdges && p.yEdges === o.yEdges &&
+                    [p.x,p.y,p.xEdges,p.yEdges,p.data.mjd].every((axis,i) => same(axis,o.coordinates[i])),
+                gpu: p.gpu === o.gpu && same(p.gpu.tiles.map(t => t.texture),o.tiles) &&
+                    p.gpu.textureBytes === p.data.amplitude.length*4 && !o.uploads && !o.requests &&
+                    performance.getEntriesByType('resource').filter(e => e.name.includes('/dynamic-spectrum')).length === o.resourceCount,
+                selection: p.selection.column === selected.column && p.selection.channel === selected.channel,
+                camera: same(frame.range.x,expectedX) && same(frame.range.y,expectedY) &&
+                    ['limits','defaults'].every(key => same(frame[key].x,fullX) && same(frame[key].y,fullY)),
+                region: same(p.region().columns,x) && same(p.region().channels,y)
+            };
+            for (const [id,indices,expected] of [['light-curve-chart',x,expectedX],['spectrum-chart',y,expectedY]]) {
+                const plot = document.getElementById(id).scientificPlot;
+                const trace = plot.traces[0];
+                let low = Infinity, high = -Infinity;
+                for (let i=indices[0]; i<=indices[1]; i++) {
+                    if (!Number.isFinite(trace.y[i])) continue;
+                    const e = Number.isFinite(trace.error?.[i]) ? trace.error[i] : 0;
+                    low = Math.min(low,trace.y[i]-e); high = Math.max(high,trace.y[i]+e);
+                }
+                const pad = low === high ? Math.abs(low)*.05 || .5 : (high-low)*.05;
+                const amplitude = Number.isFinite(low) ? [low-pad,high+pad] : [0,1];
+                checks[id] = same(plot.frame.range.x,expected) && same(plot.frame.range.y,amplitude) &&
+                    trace.x.length === (id === 'light-curve-chart' ? p.x.length : p.y.length);
+            }
+            return checks;
+        """, x, y, selected, camera) == dict.fromkeys(
+            ["matrix", "axes", "gpu", "selection", "camera", "region", "light-curve-chart", "spectrum-chart"], True)
+        assert_color_range(browser)
+        assert browser.js("return document.getElementById('scientific-range').textContent") == (
+            f"Epochs {analysis[0][0]+1}–{analysis[0][1]+1} · Channels {analysis[1][0]+1}–{analysis[1][1]+1}")
+
+
+    full_x, full_y = [0, count-1], [0, 2047]
+    map_expr = "document.getElementById('dynamic-spectrum-chart').scientificPlot"
+
+    def camera():
+        return browser.js(f"return {map_expr}.frame.range")
+
+    def wheel(delta):
+        point = browser.js(f"""
+            const f = {map_expr}.frame, r = f.node.getBoundingClientRect(), a = f.rect;
+            return [Math.round(r.left+(a.left+a.right)/2),Math.round(r.top+(a.top+a.bottom)/2)];
+        """)
+        browser.command("WebDriver:PerformActions", actions=[{"type":"wheel","id":"range-wheel",
+            "actions":[{"type":"scroll","x":point[0],"y":point[1],"deltaX":0,"deltaY":delta,
+                        "duration":100,"origin":"viewport"}]}])
+
+    def check_outside(analysis, directions):
+        """Read a native bin newly exposed by the real pointer navigation."""
+        region = browser.js(f"return {map_expr}.region()")
+        current = camera()
+        for axis, side in directions:
+            index = 0 if axis == "x" else 1
+            visible = region["columns" if axis == "x" else "channels"]
+            assert (visible[side] < analysis[index][side] if side == 0 else
+                    visible[side] > analysis[index][side]), (axis, side, region, analysis)
+            assert browser.js("""
+                const p = document.getElementById('dynamic-spectrum-chart').scientificPlot;
+                const region = p.region(), [axis,side] = arguments;
+                const column = axis === 'x' ? region.columns[side] : region.columns[0];
+                const channel = axis === 'y' ? region.channels[side] : region.channels[0];
+                const center = (edges,i,range) => (Math.max(edges[i],range[0])+Math.min(edges[i+1],range[1]))/2;
+                const point = {x:p.frame.axis('x').toPixel(center(p.xEdges,column,p.frame.range.x)),
+                    y:p.frame.axis('y').toPixel(center(p.yEdges,channel,p.frame.range.y))};
+                const hit = p.hit(point);
+                return hit?.column === column && hit?.channel === channel &&
+                    Object.is(p.sample(hit),window.rangeOriginal.bytes[channel*p.x.length+column]);
+            """, axis, side)
+        check(region["columns"], region["channels"], analysis, current)
+
+    def escape_bounds(analysis, directions):
+        before = camera()
+        wheel(120)
+        browser.until(f"return JSON.stringify({map_expr}.frame.range) !== JSON.stringify({json.dumps(before)})",
+                      "Real wheel did not expand the restricted camera")
+        check_outside(analysis, directions)
+        # Reframe narrowly enough to leave room for a real middle-button pan.
+        # The direction of the drag corresponds to the hidden side(s).
+        wheel(-120)
+        before = camera()
+        start, finish = browser.js(f"""
+            const f = {map_expr}.frame, r=f.node.getBoundingClientRect(), a=f.rect;
+            const start = [Math.round(r.left+(a.left+a.right)/2),Math.round(r.top+(a.top+a.bottom)/2)];
+            const end = [...start];
+            for (const [axis,side] of arguments[0]) {{
+                if (axis === 'x') end[0] += Math.round((a.right-a.left)*.45)*(side===0?1:-1);
+                else end[1] += Math.round((a.bottom-a.top)*.45)*(side===0?-1:1);
+            }}
+            return [start,end];
+        """, directions)
+        browser.pointer([{"type":"pointerMove","x":start[0],"y":start[1],"origin":"viewport"},
+                         {"type":"pointerDown","button":1},
+                         {"type":"pointerMove","x":finish[0],"y":finish[1],"duration":150,"origin":"viewport"},
+                         {"type":"pointerUp","button":1}])
+        assert camera() != before
+        check_outside(analysis, directions)
+
+    for key, action, x, y, direction in [
+        ("l", "first-epoch", [2,count-1], full_y, ("x",0)),
+        ("p", "last-epoch", [0,2], full_y, ("x",1)),
+        ("d", "lower-velocity", full_x, [channel,2047], ("y",0)),
+        ("g", "upper-velocity", full_x, [0,channel], ("y",1)),
+    ]:
+        browser.key("b")
+        check(full_x, full_y)
+        browser.key(key)
+        check(x,y)
+        escape_bounds((x,y), [direction])
+        browser.key("b")
+        check(full_x, full_y)
+        browser.click("#range-menu summary")
+        browser.click(f'#range-menu [data-bound="{action}"]')
+        check(x,y)
+        browser.click("#reset-zoom")
+        check(full_x,full_y)
+
+    browser.key("l")
+    browser.key("d")
+    check([2,count-1],[channel,2047])
+    escape_bounds(([2,count-1],[channel,2047]), [("x",0),("y",0)])
+    browser.click('#dynamic-spectrum-chart [data-plot-action="reset"]')
+    check(full_x,full_y)
+    browser.key("p")
+    browser.key("g")
+    check([0,2],[0,channel])
+    escape_bounds(([0,2],[0,channel]), [("x",1),("y",1)])
+    browser.key("b")
+    check(full_x,full_y)
+    # A shortcut changes one boundary of an already zoomed camera, not the other axis.
+    browser.zoom_channel(1245)
+    before = camera()
+    browser.key("l")
+    after = camera()
+    assert before["y"] == after["y"] and before["x"][1] == after["x"][1]
+    browser.click("#range-menu summary")
+    browser.click("#reset-range")
+    check(full_x,full_y)
+    print(f"Unrestricted wheel/pan after each shortcut, combined restrictions, both resets and full packet/texture reuse passed ({'duplicate' if duplicate else 'irregular'} epochs).")
+
+
+def verify_box_zoom(browser, url, ratio=1):
+    """Exercise shared frame gestures in CSS pixels on the actual viewer."""
+    browser.command("WebDriver:SetWindowRect", width=1440, height=920)
+    browser.command("WebDriver:Navigate", url=url)
+    browser.until(PLOTS_READY, "Box zoom fixture did not render")
+    assert browser.js("return devicePixelRatio") == ratio
+    plot = "document.getElementById('dynamic-spectrum-chart').scientificPlot"
+    frame = f"{plot}.frame"
+    browser.js(f"""
+        const p = {plot}, f = p.frame;
+        window.boxTest = {{clicks:[],rectangles:0}};
+        const click = f.options.click;
+        f.options.click = point => {{
+            window.boxTest.clicks.push(point);
+            click(point);
+        }};
+        const fill = f.overlayInk.fillRect.bind(f.overlayInk);
+        f.overlayInk.fillRect = (...args) => {{
+            window.boxTest.rectangles++;
+            fill(...args);
+        }};
+    """)
+
+    def camera():
+        return browser.js(f"return {frame}.range")
+
+    def clicks():
+        return browser.js("return window.boxTest.clicks.length")
+
+    def draw_box():
+        return browser.js(f"""
+            window.boxTest.rectangles = 0;
+            {frame}.draw();
+            return window.boxTest.rectangles > 0;
+        """)
+
+    def start_at(fraction):
+        point = browser.js(f"""
+            const f = {frame}, r = f.node.getBoundingClientRect(), a = f.rect;
+            return [Math.round(r.left+a.left+(a.right-a.left)*arguments[0]),
+                    Math.round(r.top+a.top+(a.bottom-a.top)*.45)];
+        """, fraction)
+        browser.pointer([{"type":"pointerMove","x":point[0],"y":point[1],"origin":"viewport"},
+                         {"type":"pointerDown","button":0}])
+        assert browser.js(f"return !!{frame}.drag && !{frame}.drag.moved")
+        return point
+
+    def move(point, dx, dy):
+        browser.pointer([{"type":"pointerMove","x":point[0]+dx,"y":point[1]+dy,
+                          "duration":100,"origin":"viewport"}])
+
+    def release():
+        browser.pointer([{"type":"pointerUp","button":0}])
+        assert browser.js(f"return !{frame}.drag")
+
+    # No movement, a slight wobble, a nearly eight-pixel drag and exactly
+    # eight pixels are all clicks, not zoom. Check actual selection at release.
+    for fraction, dx, dy in [(0.12,0,0),(0.28,2,1),(0.44,7,0),(0.60,8,0)]:
+        before, count = camera(), clicks()
+        point = start_at(fraction)
+        if dx or dy:
+            move(point,dx,dy)
+        assert not browser.js(f"return {frame}.drag.moved")
+        assert not draw_box()
+        expected = browser.js(f"""
+            const p = {plot};
+            return p.hit(p.frame.drag.point);
+        """)
+        release()
+        assert camera() == before and clicks() == count+1
+        assert browser.js(f"return {plot}.selection") == expected
+
+    # Once activated, a thin box or a drag returning to its start is neither
+    # one-axis zoom nor click. Both dimensions must qualify after clipping.
+    for fraction, dx, dy, retreat in [(0.12,6,6,False),(0.28,40,9,False),
+                                      (0.44,9,40,False),(0.60,25,25,True)]:
+        before, count = camera(), clicks()
+        selected = browser.js(f"return {plot}.selection")
+        point = start_at(fraction)
+        move(point,dx,dy)
+        assert browser.js(f"return {frame}.drag.moved")
+        assert draw_box()
+        if retreat:
+            move(point,2,1)
+            assert browser.js(f"return {frame}.drag.moved")
+        release()
+        assert not draw_box()
+        assert camera() == before and clicks() == count
+        assert browser.js(f"return {plot}.selection") == selected
+
+    # Escape and pointer cancellation discard the active box without click.
+    for fraction, cancel in [(0.18,"escape"),(0.38,"pointercancel"),(0.58,"lostpointercapture")]:
+        before, count = camera(), clicks()
+        point = start_at(fraction)
+        move(point,35,35)
+        assert draw_box()
+        if cancel == "escape":
+            browser.key("Escape")
+        elif cancel == "pointercancel":
+            browser.js(f"""
+                const f = {frame};
+                f.node.dispatchEvent(new PointerEvent('pointercancel',{{pointerId:f.drag.id,bubbles:true}}));
+            """)
+        else:
+            browser.js(f"const f = {frame}; f.node.releasePointerCapture(f.drag.id);")
+            # The browser dispatches lostpointercapture on the next pointer event.
+            move(point,36,36)
+        browser.until(f"return !{frame}.drag", "Cancellation did not discard the box")
+        release()
+        assert camera() == before and clicks() == count and not draw_box()
+
+    # Exactly ten by ten CSS pixels is a valid two-axis zoom.
+    before, count = camera(), clicks()
+    point = start_at(.75)
+    move(point,10,10)
+    assert draw_box()
+    expected = browser.js(f"""
+        const f = {frame}, d = f.drag;
+        return Object.fromEntries(['x','y'].map(k => [k,[d.axes[k].fromPixel(d.start[k]),
+            d.axes[k].fromPixel(d.point[k])].sort((a,b)=>a-b)]));
+    """)
+    release()
+    assert camera() == expected and camera() != before and clicks() == count
+    assert not draw_box()
+
+    # The shared line frame has identical thresholds and preserves the map camera.
+    browser.click("#reset-zoom")
+    before = camera()
+    line = "document.getElementById('spectrum-chart').scientificPlot.frame"
+    line_before = browser.js(f"return {line}.range")
+    x,y = browser.js(f"""
+        const f={line}, r=f.node.getBoundingClientRect(), a=f.rect;
+        return [Math.round(r.left+(a.left+a.right)/2),Math.round(r.top+(a.top+a.bottom)/2)];
+    """)
+    browser.pointer([{"type":"pointerMove","x":x,"y":y,"origin":"viewport"},
+                     {"type":"pointerDown","button":0},
+                     {"type":"pointerMove","x":x+30,"y":y+9,"duration":100,"origin":"viewport"},
+                     {"type":"pointerUp","button":0}])
+    assert browser.js(f"return {line}.range") == line_before and camera() == before
+
+    # Middle pan retains its one-pixel activation, even in Box Zoom mode.
+    browser.js(f"{frame}.zoom(.6);")
+    before, count = camera(), clicks()
+    x,y = browser.js(f"""
+        const f={frame}, r=f.node.getBoundingClientRect(), a=f.rect;
+        return [Math.round(r.left+(a.left+a.right)/2),Math.round(r.top+(a.top+a.bottom)/2)];
+    """)
+    browser.pointer([{"type":"pointerMove","x":x,"y":y,"origin":"viewport"},
+                     {"type":"pointerDown","button":1},
+                     {"type":"pointerMove","x":x+2,"y":y+2,"duration":100,"origin":"viewport"}])
+    assert browser.js(f"return {frame}.drag.moved && {frame}.drag.mode === 'pan'")
+    assert not draw_box()
+    browser.pointer([{"type":"pointerUp","button":1}])
+    assert camera() != before and clicks() == count
+    assert browser.js(f"return !{frame}.drag && {frame}.node.style.cursor === 'crosshair'")
+    print(f"Box zoom thresholds, click selection, cancellation, shared line frame and middle pan passed at {ratio}x DPR.")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--firefox", default="firefox")
@@ -329,6 +684,9 @@ def main():
     parser.add_argument("--device-pixel-ratio", type=float)
     parser.add_argument("--no-webgl", action="store_true")
     parser.add_argument("--analysis", action="store_true", help="Run the scientific workflow checks")
+    parser.add_argument("--ranges", action="store_true", help="Run the focused range controls regression")
+    parser.add_argument("--box-zoom", action="store_true", help="Run the focused box zoom gesture regression")
+    parser.add_argument("--duplicate-epochs", action="store_true", help="Include a disposable copy with equal MJD")
     args = parser.parse_args()
     if args.screenshots:
         args.screenshots.mkdir(parents=True, exist_ok=True)
@@ -369,13 +727,22 @@ user_pref("browser.helperApps.neverAsk.saveToDisk", "text/plain,text/csv,applica
             except OSError:
                 return None
 
-        server = [sys.executable, "-c", SERVER, str(port), *map(str, SAMPLES)]
+        samples = list(SAMPLES)
+        if args.duplicate_epochs:
+            copy = folder / "duplicate.fits"
+            copy.write_bytes(SAMPLES[0].read_bytes())
+            samples.append(copy)
+        server = [sys.executable, "-c", SERVER, str(port), *map(str, samples)]
         firefox = [args.firefox, "--headless", "--no-remote", "--profile", str(profile), "--marionette", "about:blank"]
         with process(server, folder / "server.log", ROOT), process(firefox, folder / "firefox.log", folder):
             with wait_for(connect, "Firefox startup", timeout=30) as channel:
                 channel.settimeout(30)
                 browser = Browser(channel)
-                if args.analysis:
+                if args.box_zoom:
+                    verify_box_zoom(browser, url, args.device_pixel_ratio or 1)
+                elif args.ranges:
+                    verify_ranges(browser, url, args.duplicate_epochs)
+                elif args.analysis:
                     import browser_analysis
                     browser_analysis.verify(browser, url, args.screenshots, downloads, args.device_pixel_ratio)
                 else:
